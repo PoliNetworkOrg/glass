@@ -47,6 +47,61 @@ function nearGlass(layer: LiveLayer, states: (GlassState | null)[]) {
   return false
 }
 
+/**
+ * The part of a live layer's picture that the glass of this frame can read: as far around each glass as
+ * {@link LIVE_NEAR}, as `nearGlass` decides it is near. In px of the picture (`sx`..`sh`), snapped to whole ones, and in
+ * px of the layer's box from its top left (`left`..`height`). A canvas is as big as the viewport and more, and a fixed
+ * header reads a strip of it: copying only that strip on every frame is a fraction of the pixels to read back, send and
+ * upload. All of it for a layer that is turned or scaled, whose box isn't where its picture is drawn.
+ */
+function liveCrop(layer: LiveLayer, picture: HTMLCanvasElement | ImageBitmap, states: (GlassState | null)[]) {
+  const all = {
+    sx: 0,
+    sy: 0,
+    sw: picture.width,
+    sh: picture.height,
+    left: 0,
+    top: 0,
+    width: layer.width,
+    height: layer.height,
+  }
+  const kx = picture.width / layer.width
+  const ky = picture.height / layer.height
+  const [a, b, c, d] = layer.matrix
+  if (a !== 1 || b !== 0 || c !== 0 || d !== 1 || !(kx > 0) || !(ky > 0)) return all
+  // its top left on the page
+  const left = layer.center[0] + (layer.fixed ? frameScroll.x : 0) - layer.width / 2
+  const top = layer.center[1] + (layer.fixed ? frameScroll.y : 0) - layer.height / 2
+  let x0 = Number.POSITIVE_INFINITY
+  let y0 = Number.POSITIVE_INFINITY
+  let x1 = Number.NEGATIVE_INFINITY
+  let y1 = Number.NEGATIVE_INFINITY
+  for (const state of states) {
+    if (!state) continue
+    const hw = state.drawn[0] / 2 + LIVE_NEAR
+    const hh = state.drawn[1] / 2 + LIVE_NEAR
+    x0 = Math.min(x0, state.center[0] - hw - left)
+    y0 = Math.min(y0, state.center[1] - hh - top)
+    x1 = Math.max(x1, state.center[0] + hw - left)
+    y1 = Math.max(y1, state.center[1] + hh - top)
+  }
+  const sx = Math.max(0, Math.floor(x0 * kx))
+  const sy = Math.max(0, Math.floor(y0 * ky))
+  const ex = Math.min(picture.width, Math.ceil(x1 * kx))
+  const ey = Math.min(picture.height, Math.ceil(y1 * ky))
+  if (ex <= sx || ey <= sy) return all
+  return {
+    sx,
+    sy,
+    sw: ex - sx,
+    sh: ey - sy,
+    left: sx / kx,
+    top: sy / ky,
+    width: (ex - sx) / kx,
+    height: (ey - sy) / ky,
+  }
+}
+
 const clock = () => performance.timeOrigin + performance.now()
 
 /** Whether this browser can hand a canvas to a worker, and send it pictures */
@@ -205,7 +260,8 @@ class WorkerRenderer implements Renderer {
       const picture = layer.picture
       if (!picture || this.layerPictures.get(layer.id) === layer.pictureVersion) continue
       if (layer.live) {
-        if (layer.visible && !this.layerSending.has(layer.id) && nearGlass(layer, states)) this.sendLive(layer, picture)
+        if (layer.visible && !this.layerSending.has(layer.id) && nearGlass(layer, states))
+          this.sendLive(layer, picture, states)
         continue
       }
       this.layerPictures.set(layer.id, layer.pictureVersion)
@@ -244,25 +300,30 @@ class WorkerRenderer implements Renderer {
 
   /**
    * Sends the picture of a live layer (a canvas) as it is now, with where it is now: the page draws on it and moves it
-   * on the same frame, so the worker moves it when the picture comes. At 1x, as the glass draws what is behind it, which
-   * is a quarter of the pixels to copy at 2x.
+   * on the same frame, so the worker moves it when the picture comes. Only the part of it the glass reads (see
+   * {@link liveCrop}), at 1x, as the glass draws what is behind it, which is a quarter of the pixels to copy at 2x.
    */
-  private sendLive(layer: LiveLayer, picture: HTMLCanvasElement | ImageBitmap) {
+  private sendLive(layer: LiveLayer, picture: HTMLCanvasElement | ImageBitmap, states: (GlassState | null)[]) {
     const { id } = layer
     this.layerPictures.set(id, layer.pictureVersion)
     this.layerSending.add(id)
+    const crop = liveCrop(layer, picture, states)
     const place = {
-      width: layer.width,
-      height: layer.height,
-      center: [layer.center[0], layer.center[1]] as [number, number],
+      width: crop.width,
+      height: crop.height,
+      // the center of the part sent, from the center of the box (on the page, or on the screen for a fixed one)
+      center: [
+        layer.center[0] - layer.width / 2 + crop.left + crop.width / 2,
+        layer.center[1] - layer.height / 2 + crop.top + crop.height / 2,
+      ] as [number, number],
       fixed: layer.fixed,
       matrix: [...layer.matrix] as [number, number, number, number],
     }
-    createImageBitmap(picture, {
+    createImageBitmap(picture, crop.sx, crop.sy, crop.sw, crop.sh, {
       imageOrientation: "flipY",
       premultiplyAlpha: "premultiply",
-      resizeWidth: Math.max(1, Math.min(picture.width, Math.ceil(layer.width))),
-      resizeHeight: Math.max(1, Math.min(picture.height, Math.ceil(layer.height))),
+      resizeWidth: Math.max(1, Math.min(crop.sw, Math.ceil(crop.width))),
+      resizeHeight: Math.max(1, Math.min(crop.sh, Math.ceil(crop.height))),
       resizeQuality: "medium",
     })
       .then((bitmap) => this.post({ type: "layer-picture", id, bitmap, margin: 0, place }, [bitmap]))
