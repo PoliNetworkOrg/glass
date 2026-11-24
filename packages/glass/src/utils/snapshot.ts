@@ -375,12 +375,30 @@ function prepare(sheet: CSSStyleSheet, fonts: Set<string>, fontsKey: string): Pr
   return css
 }
 
+/** A glass: the element its layers are drawn in */
+const GLASS = ":has(> ._polinetwork_glass-content)"
+/**
+ * The layers of a glass (its drop shadow, its ring, its tint) are under what it holds with a z-index of -1, and WebKit
+ * doesn't paint a box with such children in an SVG image at all, with all it holds: a CSS glass on the page (a card,
+ * the footer, a field) was missing from its picture on iOS, text included, and so from under any 3D glass over it.
+ * In the picture they are put in the same order without one: the layers at 0, what the glass holds at 1 over them.
+ * That is with no weight (`:where`), so what the page gives what the glass holds (`absolute`, a z-index) still holds.
+ */
+const GLASS_STACK_CSS = `
+${GLASS} { z-index: 0 !important; }
+${GLASS} > ._polinetwork_glass-drop, ${GLASS} > ._polinetwork_glass-ring, ${GLASS} > ._polinetwork_glass-content {
+  z-index: 0 !important;
+}
+:where(${GLASS} > :not([class*="_polinetwork_glass"])) { position: relative; z-index: 1; }
+`
+
 /** All of the page's CSS. `ignore`: without what is marked to be left out, as the picture of the page needs it */
 async function pageCss(ignore = true) {
   const fonts = loadedFonts()
   const fontsKey = [...fonts].sort().join(",")
   const sheets = [...document.styleSheets, ...document.adoptedStyleSheets]
   const parts = await Promise.all(sheets.map((sheet) => prepare(sheet, fonts, fontsKey)))
+  parts.push(GLASS_STACK_CSS)
   // The glass doesn't see itself, nor anything marked to be left out, but they keep their place in the layout. The
   // layers are left out too: the renderer draws them where they are on each frame, from pictures of their own.
   if (ignore) {
