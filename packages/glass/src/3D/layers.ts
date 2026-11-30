@@ -1,5 +1,5 @@
 import { frameScroll, watchFrames } from "../utils/frames"
-import { LAYER_ATTRIBUTE, snapshotLayer } from "../utils/snapshot"
+import { type BoxElement, boxSize, isBoxElement, LAYER_ATTRIBUTE, snapshotLayer } from "../utils/snapshot"
 import { forgetPicture, takePicture } from "./pictures"
 import type { LiveLayer, LiveLayers } from "./renderer"
 
@@ -14,7 +14,7 @@ import type { LiveLayer, LiveLayers } from "./renderer"
 export const liveLayers: LiveLayers = { list: [], set: 0 }
 
 type Watched = {
-  element: HTMLElement
+  element: BoxElement
   layer: LiveLayer
   /** Its computed style, which is live: kept, and read on every frame */
   style: CSSStyleDeclaration
@@ -27,11 +27,11 @@ type Watched = {
   fixed: boolean | null
 }
 
-const watched = new Map<HTMLElement, Watched>()
+const watched = new Map<BoxElement, Watched>()
 let ids = 0
 
 /** Whether `element` is in a box fixed to the screen, which keeps it in place there while the page scrolls */
-export function inFixedBox(element: HTMLElement) {
+export function inFixedBox(element: Element) {
   for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
     if (getComputedStyle(node).position === "fixed") return true
   }
@@ -45,8 +45,8 @@ let users = 0
 let observer: MutationObserver | null = null
 
 function refresh() {
-  const found: HTMLElement[] = []
-  for (const el of document.querySelectorAll(`[${LAYER_ATTRIBUTE}]`)) if (el instanceof HTMLElement) found.push(el)
+  const found: BoxElement[] = []
+  for (const el of document.querySelectorAll(`[${LAYER_ATTRIBUTE}]`)) if (isBoxElement(el)) found.push(el)
   if (found.length === watched.size && found.every((el) => watched.has(el))) return
   const now = new Set(found)
   for (const [el, w] of watched) {
@@ -141,8 +141,7 @@ export function watchLayers() {
 
 function read(w: Watched) {
   const { element, layer, style } = w
-  const width = element.offsetWidth
-  const height = element.offsetHeight
+  const [width, height] = boxSize(element, style)
   const visible = width > 0 && height > 0 && style.visibility !== "hidden"
   if (!visible) {
     if (layer.visible) {
