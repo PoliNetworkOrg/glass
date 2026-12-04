@@ -65,11 +65,14 @@ export function releaseSnapshot(snapshot: Snapshot) {
  * The renderer of the glass, and whether it is the one in a worker: that one where `worker` asks for it and the browser
  * can hand it a canvas, until it says it can't draw, then the one on this thread. The worker is asked rather than a
  * WebGL2 context made here to find out, which would be a second renderer on the page, compiled for nothing.
+ *
+ * Neither is made while `enabled` is false (a glass that is the CSS one anyway): null then says nothing of WebGL2.
  */
-export function useRenderer(worker: boolean): readonly [Renderer | null, boolean] {
+export function useRenderer(worker: boolean, enabled = true): readonly [Renderer | null, boolean] {
   const failed = useSyncExternalStore(subscribeWorkerFailure, workerFailed, () => false)
   return useMemo(() => {
+    if (!enabled) return [null, false] as const
     const off = worker && !failed ? getWorkerRenderer() : null
     return off ? ([off, true] as const) : ([getRenderer(), false] as const)
-  }, [worker, failed])
+  }, [worker, failed, enabled])
 }

@@ -5,7 +5,8 @@ import { GlassRenderer, type GlassState, type GlassTarget, nextKey, type Overlay
 // The renderer in a worker. Safari on iOS draws the page's animation frames 60 times a second by default, on a display
 // that draws 120 while a finger moves the page, so the glass that stays in place on the screen (a header, a tab bar)
 // moved over the page every other frame. A canvas handed to a worker is shown when the worker draws it, without waiting
-// for the page's frames: this one draws on every 120th of a second while something moves, at where the page will be
+// for the page's frames: this one draws on every frame of the display while something moves (a 120th of a second
+// there, see `period`), at where the page will be
 // scrolled then, from where the page says it was (see the Frame lab of the demo).
 //
 // What it knows of the page is what the page sends (worker-client.ts): the state of each glass when it changes, where
@@ -13,7 +14,11 @@ import { GlassRenderer, type GlassState, type GlassTarget, nextKey, type Overlay
 // in place on the screen, is drawn where the scroll will be; one that stayed in place on the page as the page read it;
 // one that moves by itself (an animation) ahead along its own path.
 
-const PERIOD = 1000 / 120
+/**
+ * How long a frame of the display is, in ms: what the page measures of its own frames, or a 120th of a second where the
+ * page's frames are held to 60 on a display that draws 120 (Safari), until the page says (see `vsync`)
+ */
+let period = 1000 / 120
 /** How long it keeps drawing after the last news, in ms */
 const AWAKE = 400
 /** Every how many ms it tells the page how many frames it drew, while it draws */
@@ -27,6 +32,11 @@ const clock = () => performance.timeOrigin + performance.now()
 
 const scroll = createStreamPredictor()
 const pictures = new Map<number, Picture>()
+/**
+ * Pictures the page let go of while a glass still draws them, until the new picture of that glass comes: the page frees
+ * the old picture as soon as the new one is committed, while the new one is still on its way here as a bitmap
+ */
+const retired = new Set<Picture>()
 
 type Model = {
   id: number
@@ -41,6 +51,8 @@ type Model = {
   /** The state it hands the renderer, one object changed in place */
   state: GlassState | null
   made: { sent: SentState | null; picture: Picture | null; cx: number; cy: number }
+  /** The id of the picture it was last drawn from */
+  madeId: number
   overlay: Overlay | null
   asked: boolean
   /** It has had a state, so how it moves is known from what it did, more than from what the page said it is */
@@ -50,7 +62,7 @@ type Model = {
 const models = new Map<number, Model>()
 const byTarget = new Map<GlassTarget, Model>()
 
-// The loop: on the 120ths of a second from the last frame of the page, while something moves
+// The loop: on the frames of the display (see `period`) from the last frame of the page, while something moves
 let draw: ((time: number) => void) | null = null
 let phase = 0
 let slot = -1
@@ -67,14 +79,14 @@ function report(now: number) {
 }
 
 function schedule(now: number) {
-  const current = Math.floor((now - phase) / PERIOD)
-  timer = setTimeout(run, (current + 1) * PERIOD + phase - now)
+  const current = Math.floor((now - phase) / period)
+  timer = setTimeout(run, (current + 1) * period + phase - now)
 }
 
 function run() {
   timer = null
   const now = clock()
-  const current = Math.floor((now - phase) / PERIOD)
+  const current = Math.floor((now - phase) / period)
   if (current !== slot && draw) {
     slot = current
     draw(now)
@@ -127,7 +139,7 @@ function frame(model: Model, time: number): GlassState | null {
   // until the new picture of the page comes, it draws the one it had, if that one is still here
   if (!picture) {
     const had = model.made.picture
-    return model.state && had && [...pictures.values()].includes(had) ? model.state : null
+    return model.state && had && (retired.has(had) || pictures.get(model.madeId) === had) ? model.state : null
   }
   let cx = s.center[0]
   let cy = s.center[1]
@@ -144,6 +156,7 @@ function frame(model: Model, time: number): GlassState | null {
   }
   made.sent = s
   made.picture = picture
+  model.madeId = s.snapshot
   made.cx = cx
   made.cy = cy
   const uniforms = s.uniforms
@@ -180,6 +193,28 @@ function frame(model: Model, time: number): GlassState | null {
   state.key = nextKey()
   model.state = state
   return state
+}
+
+/** Whether a glass still draws `picture`, the last it had, while the one it is to draw now hasn't come */
+function stillDrawn(picture: Picture) {
+  for (const model of models.values()) {
+    if (model.made.picture === picture && model.sent && !pictures.has(model.sent.snapshot)) return true
+  }
+  return false
+}
+
+function free(picture: Picture) {
+  renderer?.release(picture)
+  if (picture.canvas instanceof ImageBitmap) picture.canvas.close()
+}
+
+/** Frees the pictures let go of that no glass draws anymore */
+function sweep() {
+  for (const picture of retired) {
+    if (stillDrawn(picture)) continue
+    retired.delete(picture)
+    free(picture)
+  }
 }
 
 /** Takes a new state of a glass, and works out from it and the last one how the glass moves */
@@ -224,6 +259,7 @@ scope.onmessage = ({ data: m }) => {
         own: createStreamPredictor(),
         state: null,
         made: { sent: null, picture: null, cx: 0, cy: 0 },
+        madeId: -1,
         overlay: null,
         asked: false,
         known: false,
@@ -240,12 +276,14 @@ scope.onmessage = ({ data: m }) => {
       models.delete(m.id)
       byTarget.delete(model.target)
       if (model.overlay?.canvas instanceof ImageBitmap) model.overlay.canvas.close()
+      sweep()
       break
     }
     case "state": {
       const model = models.get(m.id)
       if (!model) return
       receive(model, m.state)
+      sweep()
       wake()
       break
     }
@@ -254,18 +292,21 @@ scope.onmessage = ({ data: m }) => {
       wake()
       break
     case "vsync":
-      phase = m.t % PERIOD
+      if (m.period > 0) period = m.period
+      phase = m.t % period
       break
     case "snapshot":
       pictures.set(m.id, { canvas: m.bitmap, width: m.width, height: m.height })
+      sweep()
       wake(100)
       break
     case "release": {
       const picture = pictures.get(m.id)
       if (!picture) return
       pictures.delete(m.id)
-      renderer?.release(picture)
-      if (picture.canvas instanceof ImageBitmap) picture.canvas.close()
+      // kept, and drawn, until the picture that replaces it comes
+      if (stillDrawn(picture)) retired.add(picture)
+      else free(picture)
       break
     }
     case "overlay": {

@@ -34,6 +34,8 @@ const MISSED = 3
 /** Under this speed, in px per ms, nothing is predicted, and from it to `FAST` the lead comes in */
 const SLOW = 0.25
 const FAST = 0.8
+/** The shortest time, in ms, a step between two positions that come when they come is read over: a frame at 120Hz */
+const MIN_GAP = 1000 / 120
 
 /** How much of the lead is used at `speed`: none when slow, all when fast, smoothly between */
 const ramp = (speed: number) => {
@@ -182,7 +184,9 @@ export function createStreamPredictor() {
   return {
     push(t: number, x: number, y: number) {
       if (last.t > 0 && x === last.x && y === last.y) return
-      const dt = Math.max(1, t - last.t)
+      // At least a frame: the positions come from several readers (a scroll event, the loop between frames, the frame
+      // itself), and two of them can read a frame's step under a ms apart, which over that ms looks like a jump
+      const dt = Math.max(MIN_GAP, t - last.t)
       const jump = last.t > 0 && Math.hypot(x - last.x, y - last.y) / dt > MAX_SPEED
       // a jump starts over, and so does a start after a stop, from the last still position
       if (jump) ts.length = xs.length = ys.length = 0
@@ -216,11 +220,20 @@ export function createStreamPredictor() {
     },
     at(time: number, lead: number): [number, number] {
       const since = time - last.t
-      if (lead < 0 || since >= STILL || ts.length < 2) return result(last.x, last.y)
+      // no lead is where the page says, as on the page's thread: a wheel stops dead, and drawn ahead it overshoots
+      if (lead <= 0 || since >= STILL || ts.length < 2) return result(last.x, last.y)
       const vx = fit(ts, xs)
       const vy = fit(ts, ys)
-      const k = (Math.max(0, since) + lead) * ramp(Math.hypot(vx, vy))
-      const fade = since < QUIET ? 1 : Math.max(0, 1 - (since - QUIET) / (STILL - QUIET))
+      const speed = Math.hypot(vx, vy)
+      const k = (Math.max(0, since) + lead) * ramp(speed)
+      // Positions come every so often, and unevenly, so a frame without one isn't a stop; a wait past the longest gap
+      // between them in the window is, fast, where the page would have moved a few px in it and said so (a finger
+      // caught a flick): nothing ahead from then on, as `createPredictor` does with a frame without news
+      let gap = MIN_GAP
+      for (let i = 1; i < ts.length; i++) gap = Math.max(gap, ts[i] - ts[i - 1])
+      const late = since - gap
+      const fade =
+        late > 0 && speed * late > MISSED ? 0 : since < QUIET ? 1 : Math.max(0, 1 - (since - QUIET) / (STILL - QUIET))
       return result(last.x + vx * k * fade, last.y + vy * k * fade)
     },
   }

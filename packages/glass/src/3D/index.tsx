@@ -48,7 +48,9 @@ export function Glass3D(props: Glass3DProps) {
     let el = canvas.current
     if (offThread && holder.current) {
       el = document.createElement("canvas")
-      el.style.cssText = "display: block; width: 100%; height: 100%; border-radius: inherit;"
+      // the look is the canvas's, not the holder's: the picture of an element hides canvases, and a shadow on the
+      // holder would show in it, under the glass of a higher layer
+      Object.assign(el.style, CANVAS_STYLE)
       holder.current.append(el)
     }
     if (!renderer || !el) return
@@ -174,16 +176,31 @@ export function Glass3D(props: Glass3DProps) {
 
   if (!renderer) return <GlassFallback {...props} />
 
-  const style: React.CSSProperties = {
-    display: "block",
-    width: "100%",
-    height: "100%",
-    margin: "auto",
-    borderRadius: 5,
-    zIndex: -1,
-    // nothing in it is interactive
-    pointerEvents: "none",
-    boxShadow: "0 0 8px rgba(0, 0, 0, 0.1)",
-  }
-  return offThread ? <div ref={holder} style={style} /> : <canvas ref={canvas} style={style} />
+  return offThread ? (
+    <div ref={holder} className={HOLDER_CLASS} style={HOLDER_STYLE} />
+  ) : (
+    <canvas ref={canvas} style={CANVAS_STYLE} />
+  )
 }
+
+/** The class of the holder of a canvas drawn in a worker */
+export const HOLDER_CLASS = "_polinetwork_glass-canvas-holder"
+
+const BOX_STYLE = {
+  display: "block",
+  width: "100%",
+  height: "100%",
+  margin: "auto",
+  zIndex: -1,
+  // nothing in it is interactive
+  pointerEvents: "none",
+} satisfies React.CSSProperties
+
+const CANVAS_STYLE = {
+  ...BOX_STYLE,
+  borderRadius: "5px",
+  boxShadow: "0 0 8px rgba(0, 0, 0, 0.1)",
+} satisfies React.CSSProperties
+
+/** Only a box: what is seen is the canvas in it */
+const HOLDER_STYLE = BOX_STYLE

@@ -22,6 +22,20 @@ const LEAD_STEP = 1
 /** How many times a picture of the page is taken for the worker before it gives up, and how long apart, in ms */
 const PICTURE_TRIES = 3
 const PICTURE_RETRY = 200
+/** A frame of a display at 120Hz, in ms */
+const FRAME_120 = 1000 / 120
+
+/**
+ * Whether the page's frames are held to 60 a second on a display that may draw 120 (Safari, by default, on iOS and on
+ * macOS), so they don't say how often the display draws: there the worker draws on every 120th of a second, which is
+ * what it is for. Everywhere else the page's frames come at the rate of the display, and the worker follows them.
+ */
+const pageFramesHeld = () => {
+  if (typeof navigator === "undefined") return false
+  const ua = navigator.userAgent
+  // Chrome, Edge and Opera say Chrome/; every browser on iOS is WebKit, and says CriOS/, EdgiOS/ or FxiOS/ instead
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\/|Android/.test(ua)
+}
 
 const clock = () => performance.timeOrigin + performance.now()
 
@@ -31,6 +45,8 @@ export function workerSupported() {
     typeof Worker === "function" &&
     typeof OffscreenCanvas === "function" &&
     typeof createImageBitmap === "function" &&
+    // without it the worker would say it can't draw only once it started, after the page was captured for it
+    typeof WebGL2RenderingContext === "function" &&
     typeof HTMLCanvasElement !== "undefined" &&
     "transferControlToOffscreen" in HTMLCanvasElement.prototype
   )
@@ -78,7 +94,15 @@ class WorkerRenderer implements Renderer {
   private frames = 0
   private stop: (() => void) | null = null
   private reorder = true
+  /** Moves in the document, which can change which glass is drawn over which: the order is worked out again */
+  private readonly moves = new MutationObserver(() => {
+    this.reorder = true
+  })
   private readonly last = { x: Number.NaN, y: Number.NaN }
+  /** How long the page's last frames took, in ms, in a ring, to tell the worker how long a frame of the display is */
+  private readonly gaps = new Float64Array(VSYNC_EVERY)
+  private lastFrame = 0
+  private readonly held = pageFramesHeld()
   /** The states of this frame, one list kept from frame to frame */
   private readonly states: (GlassState | null)[] = []
 
@@ -143,9 +167,12 @@ class WorkerRenderer implements Renderer {
     if (!this.stop) {
       const stopFrames = drawFrames((time) => this.tick(time))
       const stopFeed = feedScroll((t, x, y) => this.sample(t, x, y))
+      this.moves.observe(document.body, { childList: true, subtree: true })
       this.stop = () => {
         stopFrames()
         stopFeed()
+        this.moves.disconnect()
+        this.lastFrame = 0
       }
     }
     return () => {
@@ -215,9 +242,24 @@ class WorkerRenderer implements Renderer {
       })
   }
 
+  /**
+   * How long a frame of the display is, in ms: the median of the page's last frames, which a slow frame doesn't move,
+   * or a 120th of a second where they don't say (see `pageFramesHeld`). 0 until enough frames were measured.
+   */
+  private period() {
+    if (this.held) return FRAME_120
+    if (this.frames < VSYNC_EVERY) return 0
+    const sorted = this.gaps.slice().sort()
+    return sorted[sorted.length >> 1]
+  }
+
   private tick(time: number) {
     tickPictures(time)
-    if (this.frames++ % VSYNC_EVERY === 0) this.post({ type: "vsync", t: performance.timeOrigin + time })
+    if (this.lastFrame > 0) this.gaps[this.frames % VSYNC_EVERY] = time - this.lastFrame
+    this.lastFrame = time
+    if (this.frames++ % VSYNC_EVERY === 0) {
+      this.post({ type: "vsync", t: performance.timeOrigin + time, period: this.period() })
+    }
     const t = clock()
     this.sample(t, frameScroll.x, frameScroll.y)
 

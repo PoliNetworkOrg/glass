@@ -37,8 +37,11 @@ export type ToWorker =
   | { type: "state"; id: number; state: SentState | null }
   /** Where the page was scrolled at `t` */
   | { type: "scroll"; t: number; x: number; y: number }
-  /** When a frame of the page started: the display draws on the 120ths of a second from there */
-  | { type: "vsync"; t: number }
+  /**
+   * When a frame of the page started, and how long a frame of the display is, in ms: the worker draws on its frames from
+   * there. 0 for a length not known yet
+   */
+  | { type: "vsync"; t: number; period: number }
   /** A picture of the page, flipped for the GPU, of a page `width` x `height` */
   | { type: "snapshot"; id: number; bitmap: ImageBitmap; width: number; height: number }
   | { type: "release"; id: number }
