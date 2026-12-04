@@ -171,6 +171,8 @@ export function createPredictor() {
  */
 export function createStreamPredictor() {
   const ts: number[] = []
+  /** The times the speed is read over: those of `ts`, less what two reads close together are off by (see `push`) */
+  const us: number[] = []
   const xs: number[] = []
   const ys: number[] = []
   const last = { t: 0, x: 0, y: 0 }
@@ -189,27 +191,39 @@ export function createStreamPredictor() {
       const dt = Math.max(MIN_GAP, t - last.t)
       const jump = last.t > 0 && Math.hypot(x - last.x, y - last.y) / dt > MAX_SPEED
       // a jump starts over, and so does a start after a stop, from the last still position
-      if (jump) ts.length = xs.length = ys.length = 0
+      if (jump) ts.length = us.length = xs.length = ys.length = 0
       else if (last.t > 0 && t - last.t >= STILL && ts.length > 1) {
         const keep = ts.length - 1
         ts.copyWithin(0, keep)
+        us.copyWithin(0, keep)
         xs.copyWithin(0, keep)
         ys.copyWithin(0, keep)
-        ts.length = xs.length = ys.length = 1
+        ts.length = us.length = xs.length = ys.length = 1
       }
       last.t = t
       last.x = x
       last.y = y
+      // Of two positions read closer than a frame the first was read late, so for the speed it goes back to a frame
+      // before this one, but no further than halfway to the one before it: positions that come evenly stay where they
+      // are, however fast the display. Not in `ts`, whose gaps say how long a wait for a position is
+      const n = us.length
+      if (n > 0) {
+        const back = n > 1 ? Math.max(t - MIN_GAP, (us[n - 2] + t) / 2) : t - MIN_GAP
+        us[n - 1] = Math.min(us[n - 1], back)
+      }
       ts.push(t)
+      us.push(t)
       xs.push(x)
       ys.push(y)
       let old = 0
       while (old < ts.length && ts[old] < t - WINDOW) old++
       if (old > 0) {
         ts.copyWithin(0, old)
+        us.copyWithin(0, old)
         xs.copyWithin(0, old)
         ys.copyWithin(0, old)
         ts.length -= old
+        us.length -= old
         xs.length -= old
         ys.length -= old
       }
@@ -222,8 +236,8 @@ export function createStreamPredictor() {
       const since = time - last.t
       // no lead is where the page says, as on the page's thread: a wheel stops dead, and drawn ahead it overshoots
       if (lead <= 0 || since >= STILL || ts.length < 2) return result(last.x, last.y)
-      const vx = fit(ts, xs)
-      const vy = fit(ts, ys)
+      const vx = fit(us, xs)
+      const vy = fit(us, ys)
       const speed = Math.hypot(vx, vy)
       const k = (Math.max(0, since) + lead) * ramp(speed)
       // Positions come every so often, and unevenly, so a frame without one isn't a stop; a wait past the longest gap
