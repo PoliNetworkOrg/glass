@@ -85,12 +85,12 @@ const KEEPALIVE_CSS = `
 .${KEEPALIVE_CLASS} { position: fixed; top: 0; left: 0; width: 1px; height: 1px; pointer-events: none; contain: strict;
   animation: ${KEEPALIVE_CLASS} linear both; animation-timeline: scroll(root); }
 `
-/** Whether the page wants it, set by the provider (`scrollKeepalive`) */
-let keepaliveWanted = true
+/** How many providers turned it off (`scrollKeepalive={false}`): it is on while none does */
+let keepaliveOff = 0
 let keepalive: HTMLElement | null = null
 
 function addKeepalive() {
-  if (keepalive || !keepaliveWanted) return
+  if (keepalive || keepaliveOff > 0) return
   coarse ??= matchMedia("(pointer: coarse)").matches
   if (!coarse || !CSS.supports("animation-timeline: scroll()")) return
   const element = document.createElement("div")
@@ -108,11 +108,20 @@ function removeKeepalive() {
   keepalive = null
 }
 
-/** Turns the scroll-driven animation that has Safari report the scroll more often on or off (it is on by default) */
-export function setScrollKeepalive(on: boolean) {
-  keepaliveWanted = on
-  if (!on) removeKeepalive()
-  else if (watchers.size > 0 || drawers.size > 0) addKeepalive()
+/**
+ * Turns the scroll-driven animation that has Safari report the scroll more often off (it is on by default), until the
+ * function it returns is called. Counted: it stays off while any caller has it off.
+ */
+export function holdScrollKeepaliveOff() {
+  keepaliveOff++
+  removeKeepalive()
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    keepaliveOff--
+    if (keepaliveOff === 0 && (watchers.size > 0 || drawers.size > 0)) addKeepalive()
+  }
 }
 
 function startLoop() {

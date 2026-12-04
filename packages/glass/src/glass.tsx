@@ -74,7 +74,6 @@ export function Glass(props: GlassProps) {
   const optionsKey = JSON.stringify(options)
   const scene = useMemo(() => SceneConfigSchema.parse(JSON.parse(optionsKey)), [optionsKey])
   const { snapshot, enabled, want, scrollLead, worker } = useGlass()
-  const [renderer] = useRenderer(worker)
   const nested = useContext(GlassNestContext)
 
   const [outer, corners] = useComputedStyle<HTMLDivElement, { radius: number; exponent: number; shape: string }>(
@@ -95,15 +94,18 @@ export function Glass(props: GlassProps) {
   // A glass inside another glass is the CSS one, even forced: the 3D glass bends the picture of the page, which has no
   // glass in it, so it would show the page through its parent. The backdrop of the CSS glass is what is behind it,
   // its parent included, which it blurs and tints as glass on glass does.
-  const wants3D =
+  const could3D =
     !nested &&
     enabled &&
     !optedOut &&
     inView &&
     !disable3D &&
-    ((!reducedMotion && !increasedContrast && capable === true) || Boolean(force3D)) &&
-    // no WebGL2 (or a shader that did not compile): Glass3D renders the CSS glass itself, so this is the CSS path
-    renderer !== null
+    ((!reducedMotion && !increasedContrast && capable === true) || Boolean(force3D))
+  // made only for a glass that could be drawn in 3D: a worker, or a WebGL2 context, compiled for the CSS glass was for
+  // nothing, and on iOS counts against the memory the page may have for its canvases
+  const [renderer] = useRenderer(worker, could3D)
+  // no WebGL2 (or a shader that did not compile): Glass3D renders the CSS glass itself, so this is the CSS path
+  const wants3D = could3D && renderer !== null
   const do3D = wants3D && snapshot
 
   // the page is captured only while some glass is going to draw it

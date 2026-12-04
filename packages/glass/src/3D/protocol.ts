@@ -3,6 +3,9 @@ import type { GlassUniforms } from "./displacement"
 // What the page and the worker that draws the glass tell each other. Times are on the clock both share,
 // `performance.timeOrigin + performance.now()`, in ms.
 
+/** Under this, in px, a center or a scroll didn't move */
+export const STILL_PX = 0.5
+
 /** The state of a glass as the page reads it on one of its frames: where it is, not ahead */
 export type SentState = {
   /** The id of the picture of the page it bends */
@@ -47,8 +50,11 @@ export type ToWorker =
   | { type: "state"; id: number; state: SentState | null }
   /** Where the page was scrolled at `t` */
   | { type: "scroll"; t: number; x: number; y: number }
-  /** When a frame of the page started: the display draws on the 120ths of a second from there */
-  | { type: "vsync"; t: number }
+  /**
+   * When a frame of the page started, and how long a frame of the display is, in ms: the worker draws on its frames from
+   * there. 0 for a length not known yet
+   */
+  | { type: "vsync"; t: number; period: number }
   /**
    * A picture of the page, flipped for the GPU, of a page `width` x `height`, and what it has in front of its animated
    * layers where it has some (see `over` of the snapshot)

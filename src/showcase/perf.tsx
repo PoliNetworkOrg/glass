@@ -28,7 +28,7 @@ function useStats() {
           glass: document.querySelectorAll("._polinetwork_glass-content").length,
           // on its own, or in a holder where a worker draws it
           drawn: document.querySelectorAll(
-            "._polinetwork_glass-content > canvas, ._polinetwork_glass-content > div > canvas"
+            "._polinetwork_glass-content > canvas, ._polinetwork_glass-canvas-holder > canvas"
           ).length,
           worker: getWorkerDrawRate(),
         })

@@ -2,7 +2,7 @@ import { drawFrames, frameScroll } from "../utils/frames"
 import { inFixedBox, liveLayers, watchLayers } from "./layers"
 import type { Renderer } from "./main"
 import { forgetPicture, takePicture, tickPictures } from "./pictures"
-import type { FromWorker, ToWorker } from "./protocol"
+import { type FromWorker, STILL_PX, type ToWorker } from "./protocol"
 import type { GlassState, GlassTarget, Picture } from "./renderer"
 import GlassWorker from "./worker?worker&inline"
 
@@ -18,6 +18,25 @@ const TIGHT = 4
 const TIGHT_FOR = 300
 /** Every how many frames of the page the worker is told when one started, to keep its own in step */
 const VSYNC_EVERY = 30
+/** A lead that changed by less than this, in ms, isn't sent: the measured frame is a little different on every one */
+const LEAD_STEP = 1
+/** How many times a picture of the page is taken for the worker before it gives up, and how long apart, in ms */
+const PICTURE_TRIES = 3
+const PICTURE_RETRY = 200
+/** A frame of a display at 120Hz, in ms */
+const FRAME_120 = 1000 / 120
+
+/**
+ * Whether the page's frames are held to 60 a second on a display that may draw 120 (Safari, by default, on iOS and on
+ * macOS), so they don't say how often the display draws: there the worker draws on every 120th of a second, which is
+ * what it is for. Everywhere else the page's frames come at the rate of the display, and the worker follows them.
+ */
+const pageFramesHeld = () => {
+  if (typeof navigator === "undefined") return false
+  const ua = navigator.userAgent
+  // Chrome, Edge and Opera say Chrome/; every browser on iOS is WebKit, and says CriOS/, EdgiOS/ or FxiOS/ instead
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\/|Android/.test(ua)
+}
 
 const clock = () => performance.timeOrigin + performance.now()
 
@@ -27,6 +46,8 @@ export function workerSupported() {
     typeof Worker === "function" &&
     typeof OffscreenCanvas === "function" &&
     typeof createImageBitmap === "function" &&
+    // without it the worker would say it can't draw only once it started, after the page was captured for it
+    typeof WebGL2RenderingContext === "function" &&
     typeof HTMLCanvasElement !== "undefined" &&
     "transferControlToOffscreen" in HTMLCanvasElement.prototype
   )
@@ -36,6 +57,19 @@ type Sent = {
   id: number
   /** The key of the state last sent, -1 for none */
   key: number
+  /** The lead of the state last sent */
+  lead: number
+  /** Where its center and the scroll were in the state last sent: NaN for none */
+  center: [number, number]
+  scroll: [number, number]
+  /**
+   * The worker draws it where the scroll or its own path goes, not in place on the page: what the worker made of the
+   * states sent (see `receive` in worker.ts), followed here as it does, so that one state with the page scrolled and the
+   * center still tells it the glass stopped
+   */
+  moving: boolean
+  /** A state was sent: the first one says, from `fixed`, how the worker draws it until it moves */
+  known: boolean
   nulled: boolean
   order: number
   /** The worker asked for the picture of what it has over its glass */
@@ -53,7 +87,15 @@ class WorkerRenderer implements Renderer {
   private frames = 0
   private stop: (() => void) | null = null
   private reorder = true
+  /** Moves in the document, which can change which glass is drawn over which: the order is worked out again */
+  private readonly moves = new MutationObserver(() => {
+    this.reorder = true
+  })
   private readonly last = { x: Number.NaN, y: Number.NaN }
+  /** How long the page's last frames took, in ms, in a ring, to tell the worker how long a frame of the display is */
+  private readonly gaps = new Float64Array(VSYNC_EVERY)
+  private lastFrame = 0
+  private readonly held = pageFramesHeld()
   /** The states of this frame, one list kept from frame to frame */
   private readonly states: (GlassState | null)[] = []
   /** What the worker was last told of the animated layers: which they were, each one's version and picture */
@@ -77,10 +119,17 @@ class WorkerRenderer implements Renderer {
         this.fail()
       }
     }
+    // what it can't say itself: its script didn't load (blocked by the page's CSP), or threw outside what it catches
+    this.worker.onerror = (e) => {
+      e.preventDefault()
+      console.warn(`glass: the worker stopped, the glass is drawn on the page: ${e.message}`)
+      this.fail()
+    }
   }
 
   /** Gives up on the worker: the glass is drawn on the page's thread from the next render (see `useRenderer`) */
   private fail() {
+    if (failure.failed) return
     this.worker.terminate()
     this.stop?.()
     this.stop = null
@@ -96,7 +145,19 @@ class WorkerRenderer implements Renderer {
     const canvas = target.canvas as HTMLCanvasElement
     const offscreen = canvas.transferControlToOffscreen()
     const id = ++this.ids
-    this.glasses.set(target, { id, key: -1, nulled: false, order: 0, overlay: false, fixed: null })
+    this.glasses.set(target, {
+      id,
+      key: -1,
+      lead: 0,
+      center: [Number.NaN, Number.NaN],
+      scroll: [0, 0],
+      moving: false,
+      known: false,
+      nulled: false,
+      order: 0,
+      overlay: false,
+      fixed: null,
+    })
     this.byId.set(id, target)
     this.reorder = true
     this.post({ type: "add", id, canvas: offscreen }, [offscreen])
@@ -104,6 +165,7 @@ class WorkerRenderer implements Renderer {
       const stopLayers = watchLayers()
       const stopFrames = drawFrames((time) => this.tick(time))
       const stopFeed = feedScroll((t, x, y) => this.sample(t, x, y))
+      this.moves.observe(document.body, { childList: true, subtree: true })
       this.stop = () => {
         stopFrames()
         stopFeed()
@@ -111,6 +173,8 @@ class WorkerRenderer implements Renderer {
         this.layersSet = -1
         this.layerVersions.clear()
         this.layerPictures.clear()
+        this.moves.disconnect()
+        this.lastFrame = 0
       }
     }
     return () => {
@@ -147,22 +211,57 @@ class WorkerRenderer implements Renderer {
     let id = this.pictureIds.get(snapshot)
     if (id !== undefined) return id
     id = ++this.ids
-    const sent = id
     this.pictureIds.set(snapshot, id)
+    this.sendPicture(snapshot, id, 0)
+    return id
+  }
+
+  /** Sends the picture `id` to the worker, as a bitmap made of its canvas, taken again a few times if that fails */
+  private sendPicture(snapshot: Picture, id: number, tries: number) {
     // taken now, before the canvas can be freed; flipped here, as a bitmap isn't by the GPU
     const flipped = (canvas: HTMLCanvasElement | ImageBitmap) =>
       createImageBitmap(canvas, { imageOrientation: "flipY", premultiplyAlpha: "none" })
-    Promise.all([flipped(snapshot.canvas), snapshot.over ? flipped(snapshot.over) : null])
-      .then(([bitmap, over]) =>
-        this.post({ type: "snapshot", id: sent, bitmap, over, width: snapshot.width, height: snapshot.height }, [
+    const taken = [flipped(snapshot.canvas), snapshot.over ? flipped(snapshot.over) : null] as const
+    Promise.all(taken)
+      .then(([bitmap, over]) => {
+        // released while it was made: the worker, which didn't have it, let the release go, and would keep it forever
+        if (this.pictureIds.get(snapshot) !== id) {
+          bitmap.close()
+          over?.close()
+          return
+        }
+        this.post({ type: "snapshot", id, bitmap, over, width: snapshot.width, height: snapshot.height }, [
           bitmap,
           ...(over ? [over] : []),
         ])
-      )
-      .catch(() => {
-        /* the canvas was freed first: a newer picture takes its place */
       })
-    return id
+      .catch(() => {
+        // one of the two may have been taken: it isn't sent without the other
+        for (const one of taken) one?.then((bitmap) => bitmap.close()).catch(() => {})
+        // the canvas was freed first, and a newer picture takes its place; or it couldn't be taken (out of memory, on
+        // iOS), and the worker, which has the id already, waits for it: taken again, not on every frame
+        if (this.pictureIds.get(snapshot) !== id) return
+        if (tries + 1 >= PICTURE_TRIES) {
+          // the page's thread draws from the canvas itself, without this copy of it the worker needs
+          console.warn("glass: a picture of the page couldn't be sent to the worker, the glass is drawn on the page")
+          this.fail()
+          return
+        }
+        setTimeout(() => {
+          if (this.pictureIds.get(snapshot) === id) this.sendPicture(snapshot, id, tries + 1)
+        }, PICTURE_RETRY)
+      })
+  }
+
+  /**
+   * How long a frame of the display is, in ms: the median of the page's last frames, which a slow frame doesn't move,
+   * or a 120th of a second where they don't say (see `pageFramesHeld`). 0 until enough frames were measured.
+   */
+  private period() {
+    if (this.held) return FRAME_120
+    if (this.frames < VSYNC_EVERY) return 0
+    const sorted = this.gaps.slice().sort()
+    return sorted[sorted.length >> 1]
   }
 
   /** Tells the worker of the animated layers, when which they are or one of them changed, and sends new pictures */
@@ -207,7 +306,11 @@ class WorkerRenderer implements Renderer {
 
   private tick(time: number) {
     tickPictures(time)
-    if (this.frames++ % VSYNC_EVERY === 0) this.post({ type: "vsync", t: performance.timeOrigin + time })
+    if (this.lastFrame > 0) this.gaps[this.frames % VSYNC_EVERY] = time - this.lastFrame
+    this.lastFrame = time
+    if (this.frames++ % VSYNC_EVERY === 0) {
+      this.post({ type: "vsync", t: performance.timeOrigin + time, period: this.period() })
+    }
     const t = clock()
     this.sample(t, frameScroll.x, frameScroll.y)
     this.sendLayers()
@@ -225,6 +328,9 @@ class WorkerRenderer implements Renderer {
       }
       ordered.sort(([, a], [, b]) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
       ordered.forEach(([sent], n) => {
+        // sent again only if it moved in the order: while a glass has no state this runs on every frame, and a state
+        // sent each time would keep the worker drawing
+        if (sent.order === n) return
         sent.order = n
         sent.key = -1
       })
@@ -238,6 +344,8 @@ class WorkerRenderer implements Renderer {
         if (!sent.nulled) this.post({ type: "state", id: sent.id, state: null })
         sent.nulled = true
         sent.key = -1
+        // the worker compares the next state with none, and learns nothing from it: it keeps drawing it as it did
+        sent.center[0] = sent.center[1] = Number.NaN
         continue
       }
       sent.nulled = false
@@ -250,8 +358,34 @@ class WorkerRenderer implements Renderer {
             .catch(() => {})
         })
       }
-      if (state.key === sent.key) continue
+      const sx = frameScroll.x
+      const sy = frameScroll.y
+      if (state.key === sent.key) {
+        // The same state, but still sent when the worker draws it from the old one wrong: the lead it is drawn ahead
+        // with changed (from touch to a mouse, a new `scrollLead`); or it followed the screen and stopped (a sticky
+        // glass at the end of its box) while the page goes on scrolling, which only a state with the page scrolled
+        // and the center still tells the worker. Not on every scroll: most glasses scroll with the page, center still.
+        const leadChanged = Math.abs(state.lead - sent.lead) >= LEAD_STEP
+        const stopped = sent.moving && Math.hypot(sx - sent.scroll[0], sy - sent.scroll[1]) >= STILL_PX
+        if (!leadChanged && !stopped) continue
+      }
       sent.key = state.key
+      sent.lead = state.lead
+      if (!sent.known) {
+        sent.known = true
+        sent.moving = sent.fixed ?? false
+      } else if (!Number.isNaN(sent.center[0])) {
+        // only what changes what the worker does changes this: a state with nothing moved (a new picture, a new tint
+        // with the page still) leaves it drawing the glass as it did, and this saying so
+        const centerMoved = Math.hypot(state.center[0] - sent.center[0], state.center[1] - sent.center[1]) >= STILL_PX
+        const scrolled = Math.hypot(sx - sent.scroll[0], sy - sent.scroll[1]) >= STILL_PX
+        if (scrolled && !centerMoved) sent.moving = false
+        else if (centerMoved) sent.moving = true
+      }
+      sent.center[0] = state.center[0]
+      sent.center[1] = state.center[1]
+      sent.scroll[0] = sx
+      sent.scroll[1] = sy
       this.post({
         type: "state",
         id: sent.id,
@@ -263,7 +397,7 @@ class WorkerRenderer implements Renderer {
           height: state.height,
           drawn: state.drawn,
           center: state.center,
-          scroll: [frameScroll.x, frameScroll.y],
+          scroll: [sx, sy],
           t,
           fixed: sent.fixed ?? false,
           lead: state.lead,

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useLayoutEffect, useMemo, useState } from "react"
 import { GlassContext } from "./context"
-import { setScrollKeepalive } from "./utils/frames"
+import { holdScrollKeepaliveOff } from "./utils/frames"
 import { usePageSnapshot } from "./utils/hooks"
 
 export type GlassProviderProps = {
@@ -55,10 +55,8 @@ export function GlassProvider(props: GlassProviderProps) {
   const snapshot = usePageSnapshot(props.deps, props.blur, enabled && wanted > 0)
   const scrollLead = props.scrollLead
   const scrollKeepalive = props.scrollKeepalive ?? true
-  useEffect(() => {
-    setScrollKeepalive(scrollKeepalive)
-    return () => setScrollKeepalive(true)
-  }, [scrollKeepalive])
+  // Before the effects of the glass inside, which start the frame loop that would put the animation on the page
+  useLayoutEffect(() => (scrollKeepalive ? undefined : holdScrollKeepaliveOff()), [scrollKeepalive])
   const worker = props.worker ?? true
   const value = useMemo(
     () => ({ snapshot, enabled, want, scrollLead, worker }),
