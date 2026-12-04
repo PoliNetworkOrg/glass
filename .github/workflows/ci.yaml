@@ -18,5 +18,7 @@ jobs:
       - run: pnpm biome ci .
       - name: Build the package (typecheck included)
         run: pnpm --filter @polinetwork/glass build
+      - name: Check the package's public types under NodeNext
+        run: pnpm --filter @polinetwork/glass test:types
       - name: Build the demo
         run: pnpm build
