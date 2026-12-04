@@ -1,5 +1,5 @@
 import { frameScroll } from "../utils/frames"
-import { onMediaChange, snapshotElement } from "../utils/snapshot"
+import { type BoxElement, onMediaChange, snapshotElement } from "../utils/snapshot"
 import { OVERLAY_MARGIN } from "./renderer"
 
 // The pictures of what each glass has over its glass (its tint, its edges, its content), which the glass of a higher
@@ -19,18 +19,18 @@ const CALM = 100
 type Taken = { canvas: HTMLCanvasElement; fresh: boolean }
 
 type Watch = {
-  element: HTMLElement
+  element: BoxElement
   /** It changed since its picture was taken, or none was */
   stale: boolean
   capturing: boolean
   // biome-ignore lint/suspicious/noExplicitAny: each watch keeps the capture and the delivery of its own kind
   deliver: (taken: any) => void
-  capture: (element: HTMLElement) => Promise<Taken>
+  capture: (element: BoxElement) => Promise<Taken>
   disconnect: () => void
 }
 
 const watches = new Map<object, Watch>()
-const elementPicture = (element: HTMLElement) => snapshotElement(element, OVERLAY_MARGIN)
+const elementPicture = (element: BoxElement) => snapshotElement(element, OVERLAY_MARGIN)
 /** One picture is taken at a time */
 let busy = false
 let now = 0
@@ -51,9 +51,9 @@ export function tickPictures(time: number) {
  */
 export function takePicture<T extends Taken = Taken>(
   key: object,
-  element: HTMLElement,
+  element: BoxElement,
   deliver: (taken: T) => void,
-  capture: (element: HTMLElement) => Promise<T> = elementPicture as (element: HTMLElement) => Promise<T>
+  capture: (element: BoxElement) => Promise<T> = elementPicture as (element: BoxElement) => Promise<T>
 ) {
   let watch = watches.get(key)
   if (!watch) {

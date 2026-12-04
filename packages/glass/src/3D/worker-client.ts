@@ -3,7 +3,7 @@ import { inFixedBox, liveLayers, watchLayers } from "./layers"
 import type { Renderer } from "./main"
 import { forgetPicture, takePicture, tickPictures } from "./pictures"
 import { type FromWorker, STILL_PX, type ToWorker } from "./protocol"
-import type { GlassState, GlassTarget, Picture } from "./renderer"
+import { type GlassState, type GlassTarget, type LiveLayer, layerHalf, type Picture } from "./renderer"
 import GlassWorker from "./worker?worker&inline"
 
 // The page's side of the renderer in a worker (worker.ts): it reads what only the page can, on its frames, and sends
@@ -36,6 +36,90 @@ const pageFramesHeld = () => {
   const ua = navigator.userAgent
   // Chrome, Edge and Opera say Chrome/; every browser on iOS is WebKit, and says CriOS/, EdgiOS/ or FxiOS/ instead
   return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\/|Android/.test(ua)
+}
+
+/**
+ * How close to a glass a live layer (a canvas) has to be for its picture to be sent, in px: it is taken on every frame,
+ * and only what is behind a glass, or about to be, as far as its frost reads, needs it
+ */
+const LIVE_NEAR = 256
+
+/**
+ * What the worker needs to be told again about a layer when it changes: its version, or for a live layer, which is
+ * moved by its pictures, only whether it shows and how much
+ */
+const layerKey = (layer: LiveLayer) => (layer.live ? `${layer.visible} ${layer.opacity}` : layer.version)
+
+/** Whether `layer` is near enough a glass of this frame for the glass to draw it: see {@link LIVE_NEAR} */
+function nearGlass(layer: LiveLayer, states: (GlassState | null)[]) {
+  const x = layer.center[0] + (layer.fixed ? frameScroll.x : 0)
+  const y = layer.center[1] + (layer.fixed ? frameScroll.y : 0)
+  const hw = layerHalf(layer, 0) + LIVE_NEAR
+  const hh = layerHalf(layer, 1) + LIVE_NEAR
+  for (const state of states) {
+    if (!state) continue
+    if (
+      Math.abs(state.center[0] - x) < hw + state.drawn[0] / 2 &&
+      Math.abs(state.center[1] - y) < hh + state.drawn[1] / 2
+    )
+      return true
+  }
+  return false
+}
+
+/**
+ * The part of a live layer's picture that the glass of this frame can read: as far around each glass as
+ * {@link LIVE_NEAR}, as `nearGlass` decides it is near. In px of the picture (`sx`..`sh`), snapped to whole ones, and in
+ * px of the layer's box from its top left (`left`..`height`). A canvas is as big as the viewport and more, and a fixed
+ * header reads a strip of it: copying only that strip on every frame is a fraction of the pixels to read back, send and
+ * upload. All of it for a layer that is turned or scaled, whose box isn't where its picture is drawn.
+ */
+function liveCrop(layer: LiveLayer, picture: HTMLCanvasElement | ImageBitmap, states: (GlassState | null)[]) {
+  const all = {
+    sx: 0,
+    sy: 0,
+    sw: picture.width,
+    sh: picture.height,
+    left: 0,
+    top: 0,
+    width: layer.width,
+    height: layer.height,
+  }
+  const kx = picture.width / layer.width
+  const ky = picture.height / layer.height
+  const [a, b, c, d] = layer.matrix
+  if (a !== 1 || b !== 0 || c !== 0 || d !== 1 || !(kx > 0) || !(ky > 0)) return all
+  // its top left on the page
+  const left = layer.center[0] + (layer.fixed ? frameScroll.x : 0) - layer.width / 2
+  const top = layer.center[1] + (layer.fixed ? frameScroll.y : 0) - layer.height / 2
+  let x0 = Number.POSITIVE_INFINITY
+  let y0 = Number.POSITIVE_INFINITY
+  let x1 = Number.NEGATIVE_INFINITY
+  let y1 = Number.NEGATIVE_INFINITY
+  for (const state of states) {
+    if (!state) continue
+    const hw = state.drawn[0] / 2 + LIVE_NEAR
+    const hh = state.drawn[1] / 2 + LIVE_NEAR
+    x0 = Math.min(x0, state.center[0] - hw - left)
+    y0 = Math.min(y0, state.center[1] - hh - top)
+    x1 = Math.max(x1, state.center[0] + hw - left)
+    y1 = Math.max(y1, state.center[1] + hh - top)
+  }
+  const sx = Math.max(0, Math.floor(x0 * kx))
+  const sy = Math.max(0, Math.floor(y0 * ky))
+  const ex = Math.min(picture.width, Math.ceil(x1 * kx))
+  const ey = Math.min(picture.height, Math.ceil(y1 * ky))
+  if (ex <= sx || ey <= sy) return all
+  return {
+    sx,
+    sy,
+    sw: ex - sx,
+    sh: ey - sy,
+    left: sx / kx,
+    top: sy / ky,
+    width: (ex - sx) / kx,
+    height: (ey - sy) / ky,
+  }
 }
 
 const clock = () => performance.timeOrigin + performance.now()
@@ -100,8 +184,10 @@ class WorkerRenderer implements Renderer {
   private readonly states: (GlassState | null)[] = []
   /** What the worker was last told of the animated layers: which they were, each one's version and picture */
   private layersSet = -1
-  private readonly layerVersions = new Map<number, number>()
+  private readonly layerVersions = new Map<number, number | string>()
   private readonly layerPictures = new Map<number, number>()
+  /** Live layers whose picture is on its way to the worker: one at a time each, the next one is taken once it is */
+  private readonly layerSending = new Set<number>()
 
   constructor() {
     this.worker = new GlassWorker()
@@ -173,6 +259,7 @@ class WorkerRenderer implements Renderer {
         this.layersSet = -1
         this.layerVersions.clear()
         this.layerPictures.clear()
+        this.layerSending.clear()
         this.moves.disconnect()
         this.lastFrame = 0
       }
@@ -265,13 +352,18 @@ class WorkerRenderer implements Renderer {
   }
 
   /** Tells the worker of the animated layers, when which they are or one of them changed, and sends new pictures */
-  private sendLayers() {
+  private sendLayers(states: (GlassState | null)[]) {
     const { list, set } = liveLayers
     let changed = set !== this.layersSet
     for (const layer of list) {
-      if (this.layerVersions.get(layer.id) !== layer.version) changed = true
+      if (this.layerVersions.get(layer.id) !== layerKey(layer)) changed = true
       const picture = layer.picture
       if (!picture || this.layerPictures.get(layer.id) === layer.pictureVersion) continue
+      if (layer.live) {
+        if (layer.visible && !this.layerSending.has(layer.id) && nearGlass(layer, states))
+          this.sendLive(layer, picture, states)
+        continue
+      }
       this.layerPictures.set(layer.id, layer.pictureVersion)
       const { id, margin } = layer
       createImageBitmap(picture, { imageOrientation: "flipY", premultiplyAlpha: "premultiply" })
@@ -285,12 +377,13 @@ class WorkerRenderer implements Renderer {
         if (list.some((layer) => layer.id === id)) continue
         this.layerVersions.delete(id)
         this.layerPictures.delete(id)
+        this.layerSending.delete(id)
       }
     }
-    for (const layer of list) this.layerVersions.set(layer.id, layer.version)
+    for (const layer of list) this.layerVersions.set(layer.id, layerKey(layer))
     this.post({
       type: "layers",
-      layers: list.map(({ id, version, width, height, center, fixed, matrix, opacity, visible }) => ({
+      layers: list.map(({ id, version, width, height, center, fixed, matrix, opacity, visible, live }) => ({
         id,
         version,
         width,
@@ -300,8 +393,42 @@ class WorkerRenderer implements Renderer {
         matrix,
         opacity,
         visible,
+        live,
       })),
     })
+  }
+
+  /**
+   * Sends the picture of a live layer (a canvas) as it is now, with where it is now: the page draws on it and moves it
+   * on the same frame, so the worker moves it when the picture comes. Only the part of it the glass reads (see
+   * {@link liveCrop}), at 1x, as the glass draws what is behind it, which is a quarter of the pixels to copy at 2x.
+   */
+  private sendLive(layer: LiveLayer, picture: HTMLCanvasElement | ImageBitmap, states: (GlassState | null)[]) {
+    const { id } = layer
+    this.layerPictures.set(id, layer.pictureVersion)
+    this.layerSending.add(id)
+    const crop = liveCrop(layer, picture, states)
+    const place = {
+      width: crop.width,
+      height: crop.height,
+      // the center of the part sent, from the center of the box (on the page, or on the screen for a fixed one)
+      center: [
+        layer.center[0] - layer.width / 2 + crop.left + crop.width / 2,
+        layer.center[1] - layer.height / 2 + crop.top + crop.height / 2,
+      ] as [number, number],
+      fixed: layer.fixed,
+      matrix: [...layer.matrix] as [number, number, number, number],
+    }
+    createImageBitmap(picture, crop.sx, crop.sy, crop.sw, crop.sh, {
+      imageOrientation: "flipY",
+      premultiplyAlpha: "premultiply",
+      resizeWidth: Math.max(1, Math.min(crop.sw, Math.ceil(crop.width))),
+      resizeHeight: Math.max(1, Math.min(crop.sh, Math.ceil(crop.height))),
+      resizeQuality: "medium",
+    })
+      .then((bitmap) => this.post({ type: "layer-picture", id, bitmap, margin: 0, place }, [bitmap]))
+      .catch(() => {})
+      .finally(() => this.layerSending.delete(id))
   }
 
   private tick(time: number) {
@@ -313,11 +440,11 @@ class WorkerRenderer implements Renderer {
     }
     const t = clock()
     this.sample(t, frameScroll.x, frameScroll.y)
-    this.sendLayers()
 
     const states = this.states
     states.length = 0
     for (const target of this.glasses.keys()) states.push(target.frame(time))
+    this.sendLayers(states)
     if (this.reorder) {
       // where each is in the document, which decides which of two on a layer is drawn over the other
       const ordered: [Sent, HTMLElement][] = []

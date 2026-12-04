@@ -40,6 +40,32 @@ export type Snapshot = {
 /** Marks an element that moves on its own (an animation) as a layer: see `snapshotLayer` and `3D/layers.ts` */
 export const LAYER_ATTRIBUTE = "glass-layer"
 
+/**
+ * An element that can be a layer, or have its picture taken: a box of the page, or an `<svg>` in one (a spinner that
+ * turns), which is a box too but not an HTMLElement. Not an element inside an SVG, which has no box of its own.
+ */
+export type BoxElement = HTMLElement | SVGSVGElement
+
+export const isBoxElement = (el: Element): el is BoxElement =>
+  el instanceof HTMLElement || (el instanceof SVGSVGElement && !el.ownerSVGElement)
+
+/**
+ * The size of the border box of `el` as it is laid out, without its transforms: its offset size. An `<svg>` has none,
+ * so it is worked out from its computed `style` (which an animation that only turns it doesn't change).
+ */
+export function boxSize(el: BoxElement, style: CSSStyleDeclaration): [number, number] {
+  if (el instanceof HTMLElement) return [el.offsetWidth, el.offsetHeight]
+  // "auto" where it isn't laid out (display: none), which is no box
+  let width = Number.parseFloat(style.width) || 0
+  let height = Number.parseFloat(style.height) || 0
+  if (width && height && style.boxSizing !== "border-box") {
+    const px = (v: string) => Number.parseFloat(v) || 0
+    width += px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth)
+    height += px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth)
+  }
+  return [width, height]
+}
+
 /** url to its data url, fetched once */
 const inlined = new Map<string, Promise<string | null>>()
 /**
@@ -450,7 +476,7 @@ function maxTextureSize() {
 }
 
 /** Puts on the copy what the page holds in properties and not in its markup: images as they loaded, form values */
-async function copyState(page: HTMLElement, copy: HTMLElement) {
+async function copyState(page: Element, copy: Element) {
   // a clone has the same elements in the same order, so the nth match in one is the nth in the other
   const pageImages = page.querySelectorAll("img")
   const copyImages = copy.querySelectorAll("img")
@@ -613,14 +639,13 @@ const ELEMENT_CSS = `
  * {@link Snapshot})
  */
 export async function snapshotElement(
-  el: HTMLElement,
+  el: BoxElement,
   margin: number,
   extra = ""
 ): Promise<{ canvas: HTMLCanvasElement; fresh: boolean }> {
   const inlinedBefore = inlinedCount
   if (!viewport[""][0]) viewport = measureViewport()
-  const width = el.offsetWidth
-  const height = el.offsetHeight
+  const [width, height] = boxSize(el, getComputedStyle(el))
 
   // the element in empty copies of its ancestors
   const root = document.documentElement.cloneNode(false) as HTMLElement
@@ -636,7 +661,7 @@ export async function snapshotElement(
     shell.append(copy)
     shell = copy
   }
-  const copy = el.cloneNode(true) as HTMLElement
+  const copy = el.cloneNode(true) as BoxElement
   shell.append(copy)
 
   const [css] = await Promise.all([pageCss(false), copyState(el, copy)])
@@ -689,10 +714,10 @@ function blurReach(filter: string) {
  * @returns The picture, `margin` px bigger than the box of the layer on each side, enough for what its blurs spread
  */
 export async function snapshotLayer(
-  el: HTMLElement
+  el: BoxElement
 ): Promise<{ canvas: HTMLCanvasElement; fresh: boolean; margin: number }> {
   const filters: string[] = []
-  for (let n: HTMLElement | null = el; n && n !== document.documentElement; n = n.parentElement) {
+  for (let n: Element | null = el; n && n !== document.documentElement; n = n.parentElement) {
     const filter = getComputedStyle(n).filter
     if (filter && filter !== "none") filters.push(filter)
   }
