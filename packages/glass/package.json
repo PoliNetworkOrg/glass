@@ -40,6 +40,7 @@
   "scripts": {
     "watch": "vite build --watch",
     "build": "tsc -b && vite build",
+    "test:types": "tsc --noEmit --strict --target ES2022 --module NodeNext --jsx react-jsx tests/exports.test.tsx",
     "prepublishOnly": "pnpm run build"
   },
   "peerDependencies": {
