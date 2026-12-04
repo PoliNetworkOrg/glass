@@ -34,6 +34,8 @@ const MISSED = 3
 /** Under this speed, in px per ms, nothing is predicted, and from it to `FAST` the lead comes in */
 const SLOW = 0.25
 const FAST = 0.8
+/** The shortest time, in ms, a step between two positions that come when they come is read over: a frame at 120Hz */
+const MIN_GAP = 1000 / 120
 
 /** How much of the lead is used at `speed`: none when slow, all when fast, smoothly between */
 const ramp = (speed: number) => {
@@ -154,5 +156,99 @@ export function createPredictor() {
     // Ahead at that speed. Not along the curve: it keeps the acceleration of the finger past the moment it lets go, and
     // overshot there by twice as much
     return result(x + vx * k * fade, y + vy * k * fade)
+  }
+}
+
+/**
+ * A predictor for a point whose positions come when they come, and not once a frame: the scroll as the page sends it to
+ * a worker, which draws at its own rate. `push` gives it a position, at the time it was read; `at` says where the point
+ * will be `lead` ms after `time`, ahead of the last position by the time since it and the lead, at the speed of the last
+ * {@link WINDOW} ms. The pair `at` returns is the same array every time: read it at once.
+ *
+ * The same rules as {@link createPredictor}: nothing ahead while slow, a jump starts over, and what is ahead fades from
+ * {@link QUIET} ms without a new position to nothing at {@link STILL}. Positions here come every 10 to 20ms while the
+ * page moves, so a frame without one is the gap between two and not a sign of a stop.
+ */
+export function createStreamPredictor() {
+  const ts: number[] = []
+  /** The times the speed is read over: those of `ts`, less what two reads close together are off by (see `push`) */
+  const us: number[] = []
+  const xs: number[] = []
+  const ys: number[] = []
+  const last = { t: 0, x: 0, y: 0 }
+  const out: [number, number] = [0, 0]
+  const result = (x: number, y: number) => {
+    out[0] = x
+    out[1] = y
+    return out
+  }
+
+  return {
+    push(t: number, x: number, y: number) {
+      if (last.t > 0 && x === last.x && y === last.y) return
+      // At least a frame: the positions come from several readers (a scroll event, the loop between frames, the frame
+      // itself), and two of them can read a frame's step under a ms apart, which over that ms looks like a jump
+      const dt = Math.max(MIN_GAP, t - last.t)
+      const jump = last.t > 0 && Math.hypot(x - last.x, y - last.y) / dt > MAX_SPEED
+      // a jump starts over, and so does a start after a stop, from the last still position
+      if (jump) ts.length = us.length = xs.length = ys.length = 0
+      else if (last.t > 0 && t - last.t >= STILL && ts.length > 1) {
+        const keep = ts.length - 1
+        ts.copyWithin(0, keep)
+        us.copyWithin(0, keep)
+        xs.copyWithin(0, keep)
+        ys.copyWithin(0, keep)
+        ts.length = us.length = xs.length = ys.length = 1
+      }
+      last.t = t
+      last.x = x
+      last.y = y
+      // Of two positions read closer than a frame the first was read late, so for the speed it goes back to a frame
+      // before this one, but no further than halfway to the one before it: positions that come evenly stay where they
+      // are, however fast the display. Not in `ts`, whose gaps say how long a wait for a position is
+      const n = us.length
+      if (n > 0) {
+        const back = n > 1 ? Math.max(t - MIN_GAP, (us[n - 2] + t) / 2) : t - MIN_GAP
+        us[n - 1] = Math.min(us[n - 1], back)
+      }
+      ts.push(t)
+      us.push(t)
+      xs.push(x)
+      ys.push(y)
+      let old = 0
+      while (old < ts.length && ts[old] < t - WINDOW) old++
+      if (old > 0) {
+        ts.copyWithin(0, old)
+        us.copyWithin(0, old)
+        xs.copyWithin(0, old)
+        ys.copyWithin(0, old)
+        ts.length -= old
+        us.length -= old
+        xs.length -= old
+        ys.length -= old
+      }
+    },
+    /** Whether a position came in the last `ms` */
+    movedWithin(time: number, ms: number) {
+      return last.t > 0 && time - last.t < ms
+    },
+    at(time: number, lead: number): [number, number] {
+      const since = time - last.t
+      // no lead is where the page says, as on the page's thread: a wheel stops dead, and drawn ahead it overshoots
+      if (lead <= 0 || since >= STILL || ts.length < 2) return result(last.x, last.y)
+      const vx = fit(us, xs)
+      const vy = fit(us, ys)
+      const speed = Math.hypot(vx, vy)
+      const k = (Math.max(0, since) + lead) * ramp(speed)
+      // Positions come every so often, and unevenly, so a frame without one isn't a stop; a wait past the longest gap
+      // between them in the window is, fast, where the page would have moved a few px in it and said so (a finger
+      // caught a flick): nothing ahead from then on, as `createPredictor` does with a frame without news
+      let gap = MIN_GAP
+      for (let i = 1; i < ts.length; i++) gap = Math.max(gap, ts[i] - ts[i - 1])
+      const late = since - gap
+      const fade =
+        late > 0 && speed * late > MISSED ? 0 : since < QUIET ? 1 : Math.max(0, 1 - (since - QUIET) / (STILL - QUIET))
+      return result(last.x + vx * k * fade, last.y + vy * k * fade)
+    },
   }
 }
