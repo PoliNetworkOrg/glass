@@ -96,6 +96,8 @@ function addKeepalive() {
   const element = document.createElement("div")
   element.className = KEEPALIVE_CLASS
   element.setAttribute("aria-hidden", "true")
+  // nothing to see, and its animation starting is no reason to capture the page again (see `usePageSnapshot`)
+  element.setAttribute("glass-ignore", "")
   const style = document.createElement("style")
   style.textContent = KEEPALIVE_CSS
   element.append(style)

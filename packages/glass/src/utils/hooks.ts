@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { onLayersChange } from "../3D/layers"
 import { releaseSnapshot } from "../3D/main"
 import { watchFrames } from "./frames"
-import { onMediaChange, type Snapshot, snapshot } from "./snapshot"
+import { LAYER_ATTRIBUTE, onMediaChange, type Snapshot, snapshot } from "./snapshot"
 
 /**
  * React hook to handle async initializers
@@ -24,6 +24,10 @@ export function useAwait<T>(asyncfn: () => Promise<T>): T | null {
 const RETAKE_MS = 400
 /** How long to wait after an image or a font loads before capturing, so a burst of them is captured once */
 const LOAD_SETTLE_MS = 150
+/** How long to wait after an animation starts before capturing, so the ones that start together are captured once */
+const ANIMATION_SETTLE_MS = 50
+/** What is left out of the picture: an animation there changes nothing in it */
+const NOT_IN_PICTURE = `[glass-ignore], [${LAYER_ATTRIBUTE}]`
 
 /**
  * Resolves after the next frame has been drawn. Almost every step of a capture resolves as a microtask, so captures
@@ -64,6 +68,11 @@ export function usePageSnapshot(deps: unknown[] = [], blur: number = 0, enabled:
       /** The size of the page when it was last captured: a ResizeObserver reports it once when it starts, as a change */
       size: "",
     }
+    /**
+     * The animations of the page when it was last captured, which it shows as they end (see `snapshot`): one of them
+     * that starts after it (a message of a list that pops in a moment after the one before) is already in it
+     */
+    let pictured = new WeakSet<Animation>()
     let timer: ReturnType<typeof setTimeout> | undefined
 
     /** Captures the page after `ms`, or after the last of the calls that come in the meantime */
@@ -82,6 +91,7 @@ export function usePageSnapshot(deps: unknown[] = [], blur: number = 0, enabled:
       do {
         state.again = false
         state.size = pageSize()
+        pictured = new WeakSet(document.getAnimations())
         try {
           const next = await snapshot(blurRef.current)
           // a capture that ended after the glass was turned off is thrown away
@@ -100,6 +110,27 @@ export function usePageSnapshot(deps: unknown[] = [], blur: number = 0, enabled:
 
     return {
       schedule,
+      /**
+       * An animation started: an entrance (an element shown once it scrolls into view) changes how the page looks
+       * without changing its size, and the picture showed it as it was before. The picture shows every animation as it
+       * ends, so it is taken again as soon as one starts, unless the last one was taken with it already there.
+       */
+      animationStarted(e: AnimationEvent) {
+        const target = e.target
+        if (!(target instanceof Element) || target.closest(NOT_IN_PICTURE)) return
+        // with the ones of its ::before and ::after, which are its own only as part of its subtree
+        const started = target
+          .getAnimations({ subtree: true })
+          .some(
+            (a) =>
+              a instanceof CSSAnimation &&
+              a.animationName === e.animationName &&
+              a.effect instanceof KeyframeEffect &&
+              a.effect.target === target &&
+              !pictured.has(a)
+          )
+        if (started) schedule(ANIMATION_SETTLE_MS)
+      },
       resized() {
         if (pageSize() !== state.size) schedule()
       },
@@ -128,7 +159,9 @@ export function usePageSnapshot(deps: unknown[] = [], blur: number = 0, enabled:
       if (e.target instanceof HTMLImageElement) capturer.schedule(LOAD_SETTLE_MS)
     }
     const fontsLoaded = () => capturer.schedule(LOAD_SETTLE_MS)
+    const animated = (e: AnimationEvent) => capturer.animationStarted(e)
     document.addEventListener("load", loaded, true)
+    document.addEventListener("animationstart", animated, true)
     document.fonts.addEventListener("loadingdone", fontsLoaded)
     // the page restyled by a media query (the device's theme) looks different at the same size
     const stopMedia = onMediaChange(() => capturer.schedule())
@@ -139,6 +172,7 @@ export function usePageSnapshot(deps: unknown[] = [], blur: number = 0, enabled:
       capturer.stop()
       observer.disconnect()
       document.removeEventListener("load", loaded, true)
+      document.removeEventListener("animationstart", animated, true)
       document.fonts.removeEventListener("loadingdone", fontsLoaded)
       stopMedia()
     }
