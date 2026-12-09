@@ -91,12 +91,16 @@ export function usePageSnapshot(deps: unknown[] = [], blur: number = 0, enabled:
       do {
         state.again = false
         state.size = pageSize()
-        pictured = new WeakSet(document.getAnimations())
+        // read as the page is copied, and the glass's only once the picture is: a capture that fails leaves the glass
+        // the picture it had, without the animations of this one, which start a capture again when they start
+        const animations = new WeakSet(document.getAnimations())
         try {
           const next = await snapshot(blurRef.current)
           // a capture that ended after the glass was turned off is thrown away
-          if (state.on) setPicture(next)
-          else releaseSnapshot(next)
+          if (state.on) {
+            setPicture(next)
+            pictured = animations
+          } else releaseSnapshot(next)
           // one with an image no capture had before is taken again, in case WebKit drew it before decoding it, and
           // one where an image failed to load, to ask for it again
           if (next.fresh) schedule(RETAKE_MS)
