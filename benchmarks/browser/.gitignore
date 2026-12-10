@@ -1,0 +1,6 @@
+/build/
+/build-*/
+/results.json
+/summary.json
+/*-results.json
+/*-summary.json

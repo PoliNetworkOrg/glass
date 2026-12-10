@@ -15,6 +15,7 @@ import { Glass, GlassProvider, glassColors, glassPresets, glassThemeTint, glassT
 ```
 
 How it is drawn, and how to work on the engine, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The [browser benchmark](benchmarks/browser/) compares renderer performance across two Git revisions.
 
 The glass takes its shape from the element: its `border-radius` (px or `%`) and its `corner-shape`
 (`squircle`, `superellipse(K)`) are read from the computed style. It follows the element as it resizes, in real time.
