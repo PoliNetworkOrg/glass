@@ -24,7 +24,8 @@
   "license": "MIT",
   "files": [
     "dist",
-    "LICENSE"
+    "LICENSE",
+    "README.md"
   ],
   "publishConfig": {
     "access": "public"
@@ -40,6 +41,7 @@
   "scripts": {
     "watch": "vite build --watch",
     "build": "tsc -b && vite build",
+    "prepack": "node -e \"require('node:fs').copyFileSync('../../README.md', 'README.md')\"",
     "prepublishOnly": "pnpm run build"
   },
   "peerDependencies": {
