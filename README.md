@@ -4,17 +4,26 @@ apple could never
 Liquid glass for the web: the page behind an element is captured as a texture and bent at the edges of the glass by a
 displacement profile fitted to Apple's Liquid Glass (WebGL2), with a CSS version where that can't be used.
 
+## Install
+
+```sh
+npm install @polinetwork/glass
+```
+
+It needs `react` and `react-dom` 19.
+
 ```tsx
-import { Glass, GlassProvider, glassColors, glassPresets, glassThemeTint, glassTints, withPreset } from "@polinetwork/glass"
+import { Glass, GlassProvider, glassColors, glassPresets } from "@polinetwork/glass"
 
 <GlassProvider blur={2}>
-  <Glass color="#F8FAFC" options={glassPresets.regular} className="rounded-3xl p-6">
+  <Glass color={glassColors.light} options={glassPresets.regular} className="rounded-3xl p-6">
     <h1>Hello Glass</h1>
   </Glass>
 </GlassProvider>
 ```
 
-How it is drawn, and how to work on the engine, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+How it is drawn, and how to work on the engine, is in
+[docs/ARCHITECTURE.md](https://github.com/PoliNetworkOrg/glass/blob/main/docs/ARCHITECTURE.md).
 
 The glass takes its shape from the element: its `border-radius` (px or `%`) and its `corner-shape`
 (`squircle`, `superellipse(K)`) are read from the computed style. It follows the element as it resizes, in real time.
@@ -42,8 +51,8 @@ A `div` (it takes the usual props) with the glass drawn behind its children.
 
 | Prop | |
 | --- | --- |
-| `options` | The [configuration](#configuration) of the glass, or a [preset](#presets). |
-| `color` | The color of the glass: laid over it by `tint.opacity`, and the base of the CSS version. For `regular` and `clear` use `glassColors.light` or `glassColors.dark`, the neutral glass measured on Apple's tab bar. In a dark interface also give `regular` the `glassThemeTint.dark` tint (see [Dark glass](#dark-glass)). |
+| `options` | Required. The [configuration](#configuration) of the glass, or a [preset](#presets). What it leaves out has its default. |
+| `color` | Required. The color of the glass: laid over it by `tint.opacity`, and the base of the CSS version. For `regular` and `clear` use `glassColors.light` or `glassColors.dark`, the neutral glass measured on Apple's tab bar. In a dark interface also give `regular` the `glassThemeTint.dark` tint (see [Dark glass](#dark-glass)). |
 | `theme` | `light` or `dark`, which sets the light on the edges. By default it follows the lightness of `color`, which must then be a literal CSS color: a `var()` is not resolved, so give a `theme` with one. |
 | `interactive` | For glass that is a control. It lifts on hover (1.045), snaps down (0.94) and is lit (brighter, more saturated) while pressed, and when dragged it stretches toward the pointer with an elastic falloff and squashes across, then springs back. A drag is a gesture, so the click that would follow it is swallowed (a tap still clicks). A press that starts on a link or button inside the glass is theirs. With `prefers-reduced-motion` it doesn't move, and is only lit. Default `false`. |
 | `claimTouch` | For an interactive glass above the content (a fixed header, a popover): a touch on it never scrolls what is under it. Otherwise a touch on the glass still scrolls the page, and the press carries on while it does. |
@@ -60,13 +69,15 @@ available: with `prefers-reduced-motion` or `prefers-contrast: more`, when the d
 ## Layers
 
 `<GlassLayer layer={n}>` (or the `layer` prop of a `<Glass>`) is how a glass sees the glass below it. The pipeline is in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#layers).
+[docs/ARCHITECTURE.md](https://github.com/PoliNetworkOrg/glass/blob/main/docs/ARCHITECTURE.md#layers).
 
 The glass bends a picture of the page, which has no glass in it: a glass doesn't see another glass. Where one floats
 over another (a bubble over a fixed header, a player over a card) put it on a higher layer, and it bends what is
 behind it on the screen, the glass below included, with what that glass has over it (its tint, its edges, its text).
 
 ```tsx
+import { Glass, GlassLayer } from "@polinetwork/glass"
+
 <Glass layer={1} ...>  {/* one glass */}
 
 <GlassLayer layer={1}>  {/* everything in a floating part of the page */}
@@ -114,10 +125,10 @@ behind the glass it is under. That covers what an animation the compositor runs 
   a moving layer is under is drawn again on every frame: its backdrop, its blur and the glass, on the GPU.
 - **Limits.** Mark the element that moves, not a box around it. Only its transform and its opacity are followed: its
   picture is taken without its animations, and again only when it changes (its content, its attributes, its size), so
-  an animated colour or gradient stays as it is at rest, and a change of size is caught a frame or two late. Transforms of its ancestors are
-  followed where they move it, not where they turn or scale it. What is painted before a layer and isn't an ancestor of
-  it (a sibling with a background, below it in `z-index`) is drawn in front of it. A layer is blended normally
-  (`mix-blend-mode` is left out). The CSS glass needs none of this: it blurs the live page.
+  an animated colour or gradient stays as it is at rest, and a change of size is caught a frame or two late.
+  Transforms of its ancestors are followed where they move it, not where they turn or scale it. What is painted
+  before a layer and isn't an ancestor of it (a sibling with a background, below it in `z-index`) is drawn in front
+  of it. A layer is blended normally (`mix-blend-mode` is left out). The CSS glass needs none of this: it blurs the live page.
 - **A canvas is a live layer.** What a page draws on a `<canvas>` is in no capture, and nothing tells the glass when it
   changes. A `<canvas glass-layer="">` is its own picture: the glass takes it as it is on every frame it is drawn
   under a glass, wherever the canvas is on that frame. Draw what moves on it (lines that turn, particles) and move the
@@ -129,6 +140,8 @@ behind the glass it is under. That covers what an animation the compositor runs 
 `glassPresets` holds ready made options, and `withPreset` changes some of one:
 
 ```tsx
+import { Glass, glassPresets, glassTints, withPreset } from "@polinetwork/glass"
+
 <Glass options={glassPresets.clear} color="#F8FAFC">…</Glass>
 <Glass options={glassPresets.tinted} color={glassTints.blue}>…</Glass>
 <Glass options={withPreset("tinted", { tint: { opacity: 0.5 } })} color="#3b6175">…</Glass>
@@ -136,7 +149,7 @@ behind the glass it is under. That covers what an animation the compositor runs 
 
 | | |
 | --- | --- |
-| `regular` | The default: a light frost (2px) under a strong tint (66%) of the glass color, as measured on Apple's tab bar. |
+| `regular` | The defaults of every field: a light frost (2px) under a strong tint (66%) of the glass color, as measured on Apple's tab bar. |
 | `clear` | Half the frost and tint, the colors behind pushed up (saturation 1.8), to get out of the way of what is behind it. |
 | `tinted` | Colored glass: its color is the `color` of the glass. `glassTints` has ready made ones (`blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink`, `purple`), `blue` being the one to start from. |
 
@@ -149,6 +162,8 @@ the `tint` of `regular` for both interfaces (`light`: opacity 0.66, lift 1; `dar
 `glassColors`:
 
 ```tsx
+import { Glass, glassColors, glassThemeTint, withPreset } from "@polinetwork/glass"
+
 <Glass
   options={withPreset("regular", { tint: glassThemeTint.dark })}
   color={glassColors.dark}
@@ -162,7 +177,8 @@ glass lifts too, as closely as CSS filters allow (see the architecture notes), a
 
 ## Configuration
 
-All the fields have defaults, and the demo's Playground (`pnpm dev`, then `#/playground`) has a control for each. The
+All the fields have defaults, and the Playground of the demo in the
+[repository](https://github.com/PoliNetworkOrg/glass) (`pnpm dev`, then `#/playground`) has a control for each. The
 demo opens on its Showcase: a made up magazine built with the glass (a floating header, controls over photos, a player,
 a tab bar), with a panel of live numbers and moving glass to load it with.
 
@@ -204,7 +220,7 @@ of the rim and no `ior` or `thickness` made it follow this profile.
 
 ## Performance
 
-The passes and caches behind these are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-renderer-and-its-passes).
+The passes and caches behind these are described in [docs/ARCHITECTURE.md](https://github.com/PoliNetworkOrg/glass/blob/main/docs/ARCHITECTURE.md#the-renderer-and-its-passes).
 
 - **Capture.** The page is drawn as an SVG image of a copy of it that keeps its classes and gets the page's own
   stylesheets (with viewport units, `:root`, fonts and images carried over), not the computed style of every element:
@@ -240,7 +256,7 @@ The passes and caches behind these are described in [docs/ARCHITECTURE.md](docs/
 - Where the browser bounces the page when it is pulled past its end and doesn't say so in the scroll position
   (Firefox), the picture in the 3D glass stays where it is while the page bounces. Safari does say so, and there the
   glass follows the bounce. To turn the bounce off: `html { overscroll-behavior: none; }`.
-- `corner-shape` isn't supported everywhere yet, where it isn't the corners are round.
+- `corner-shape` isn't supported everywhere yet. Where it isn't, the corners are round.
 - The 3D glass shows the page as it was captured, so what changes under it (a video, an animation, a hover) isn't
   reflected until the next capture, except for [animated layers](#animated-backgrounds). Canvases, videos, iframes
   and the scroll of inner scrollers aren't in the capture.
