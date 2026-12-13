@@ -140,6 +140,8 @@ behind the glass it is under. That covers what an animation the compositor runs 
 `glassPresets` holds ready made options, and `withPreset` changes some of one:
 
 ```tsx
+import { Glass, glassPresets, glassTints, withPreset } from "@polinetwork/glass"
+
 <Glass options={glassPresets.clear} color="#F8FAFC">…</Glass>
 <Glass options={glassPresets.tinted} color={glassTints.blue}>…</Glass>
 <Glass options={withPreset("tinted", { tint: { opacity: 0.5 } })} color="#3b6175">…</Glass>
@@ -160,6 +162,8 @@ the `tint` of `regular` for both interfaces (`light`: opacity 0.66, lift 1; `dar
 `glassColors`:
 
 ```tsx
+import { Glass, glassColors, glassThemeTint, withPreset } from "@polinetwork/glass"
+
 <Glass
   options={withPreset("regular", { tint: glassThemeTint.dark })}
   color={glassColors.dark}
