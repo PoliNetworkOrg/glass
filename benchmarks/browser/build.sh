@@ -33,10 +33,11 @@ build_revision() (
   rm -f "$dest/revision"
 
   if [ "$rev" = WORKTREE ]; then
-    # quotePath off, or git quotes a name with non-ASCII letters and the copy leaves that file out
-    (cd "$repo" && git -c core.quotePath=false ls-files -co --exclude-standard | while IFS= read -r file; do
-      [ -f "$file" ] && printf '%s\n' "$file"
-    done | tar -cf - -T -) | tar -xf - -C "$source_dir"
+    # names end in NUL: one a line, git quotes a name with a quote, a backslash, a tab, a newline or a non-ASCII letter,
+    # and the copy left that file out. Files git lists that are deleted on disk are left out
+    (cd "$repo" && git ls-files -z -co --exclude-standard |
+      xargs -0 sh -c 'for file; do if [ -f "$file" ]; then printf "%s\0" "$file"; fi; done' sh |
+      tar --null -cf - -T -) | tar -xf - -C "$source_dir"
     label="$(git -C "$repo" rev-parse HEAD) + working tree"
   else
     git -C "$repo" archive --output="$source_dir/revision.tar" "$rev"
