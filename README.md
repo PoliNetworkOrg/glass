@@ -230,7 +230,8 @@ The passes and caches behind these are described in [docs/ARCHITECTURE.md](https
   the glass follows it at about a capture a frame without holding the page's frames back.
 - **One renderer.** All the glass on the page, of all its layers, is drawn by a single WebGL2 context, which holds the picture of the page
   on the GPU once and uploads it once per capture. Each frame the glasses that changed are drawn side by side on its
-  canvas, which is taken as one bitmap and copied, a piece to each, to the canvas the glass shows. A context per glass
+  canvas, which is copied, a piece to each, to the canvas the glass shows (in Firefox, from one bitmap of it, see
+  [docs/ARCHITECTURE.md](https://github.com/PoliNetworkOrg/glass/blob/main/docs/ARCHITECTURE.md#getting-pixels-back-to-the-dom)). A context per glass
   held a copy of the picture each and ran into the browser's cap on contexts (16 in Chrome, past which the oldest are
   dropped); with one, 24 glasses on a 1280x6000 page cost about 0.5ms a frame in Chrome. In Firefox, which reads the
   bitmap back to the CPU, it is about 4ms a frame for one glass and 12ms for 16 while they move, and nothing while they
