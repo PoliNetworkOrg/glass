@@ -343,6 +343,7 @@ scope.onmessage = ({ data: m }) => {
           layer.fixed = sent.fixed
           layer.matrix = sent.matrix
           layer.opacity = sent.opacity
+          layer.clip = sent.clip
           layer.visible = sent.visible
         }
         if (layers.list[i] !== layer) same = false
@@ -375,6 +376,7 @@ scope.onmessage = ({ data: m }) => {
         layer.center = m.place.center
         layer.fixed = m.place.fixed
         layer.matrix = m.place.matrix
+        layer.clip = m.place.clip
       }
       layer.pictureVersion++
       layer.version++

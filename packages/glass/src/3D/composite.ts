@@ -71,6 +71,8 @@ export const LAYER_VERTEX = /* glsl */ `#version 300 es
   uniform vec4 uMatrix;
   uniform vec4 uRegion;
   out vec2 vUv;
+  /** Where the point is on the screen, in px, y down */
+  out vec2 vScreen;
   void main() {
     vec2 local = vec2(aPos.x, -aPos.y) * uHalf;
     vec2 screen = uCenter + vec2(uMatrix.x * local.x + uMatrix.z * local.y, uMatrix.y * local.x + uMatrix.w * local.y);
@@ -78,6 +80,7 @@ export const LAYER_VERTEX = /* glsl */ `#version 300 es
     gl_Position = vec4(region / uRegion.zw * 2.0 - 1.0, 0.0, 1.0);
     // the picture is flipped: its top row is at the top of the texture
     vUv = aPos * 0.5 + 0.5;
+    vScreen = screen;
   }
 `
 
@@ -86,10 +89,16 @@ export const LAYER_FRAGMENT = /* glsl */ `#version 300 es
   /** Premultiplied, in sRGB values */
   uniform highp sampler2D uPicture;
   uniform float uOpacity;
+  /** What its ancestors clip it to, on the screen, in px: left, top, right, bottom */
+  uniform vec4 uClip;
   in vec2 vUv;
+  in vec2 vScreen;
   out vec4 fragColor;
   void main() {
-    fragColor = texture(uPicture, vUv) * uOpacity;
+    // how much of the pixel is inside the clip, so its edge is as soft as the browser draws it
+    vec2 from = clamp(vScreen - uClip.xy + 0.5, 0.0, 1.0);
+    vec2 to = clamp(uClip.zw - vScreen + 0.5, 0.0, 1.0);
+    fragColor = texture(uPicture, vUv) * (uOpacity * from.x * from.y * to.x * to.y);
   }
 `
 
