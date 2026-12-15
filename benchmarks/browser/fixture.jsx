@@ -10,22 +10,94 @@ const mode = params.get("mode")
 const scene = params.get("scene")
 const duration = Number(params.get("ms"))
 const expected = scene === "stress" ? 18 : 2
+/** Scenes where something outside the page scrolls it: the runner's touch gestures, or a finger on a real device */
+const external = scene === "flick" || scene === "manual"
 const frame = () => new Promise(requestAnimationFrame)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+/** A phone-sized viewport: the bars and the orbs are laid out to fit it */
+const narrow = innerWidth < 720
+
 const errors = []
+const record = (message) => {
+  if (errors.length < 20) errors.push(message)
+}
 const warn = console.warn
 console.warn = (...args) => {
-  if (String(args[0]).startsWith("glass:")) errors.push(args.join(" "))
+  if (String(args[0]).startsWith("glass:")) record(args.join(" "))
   warn(...args)
 }
-window.addEventListener("error", ({ message }) => errors.push(message))
-window.addEventListener("unhandledrejection", ({ reason }) => errors.push(String(reason)))
+const error = console.error
+console.error = (...args) => {
+  record(`console.error: ${args.map(String).join(" ")}`)
+  error(...args)
+}
+window.addEventListener("error", ({ message }) => record(message))
+window.addEventListener("unhandledrejection", ({ reason }) => record(String(reason)))
+// a lost context doesn't bubble, but a listener on the window still hears it while capturing
+window.addEventListener("webglcontextlost", () => record("A WebGL context was lost"), true)
+
+// What the Frame lab of the demo measures (src/showcase/frame-lab.tsx), here with no UI: how often the page learns
+// where it is scrolled, the longest wait between two positions, the waits the predictor takes for a stop, and how often a
+// finger is heard of. On iOS these are what the scroll keepalive and the worker renderer were made to improve.
+
+/** A wait longer than this between two positions is the page standing still, not a slow report, in ms */
+const END = 300
+/** A wait longer than this is what the glass's predictor takes for a stop, in ms (`STILL` in predict.ts) */
+const STILL = 50
+
+class Changes {
+  count = 0
+  time = 0
+  gap = 0
+  stops = 0
+  last = 0
+  y = Number.NaN
+
+  see(t, y) {
+    if (y === this.y) return
+    const first = Number.isNaN(this.y)
+    this.y = y
+    const wait = t - this.last
+    this.last = t
+    if (first || wait >= END) return
+    this.count++
+    this.time += wait
+    if (wait > this.gap) this.gap = wait
+    if (wait > STILL) this.stops++
+  }
+
+  read() {
+    return { hz: this.time > 0 ? (this.count * 1000) / this.time : null, gapMs: this.gap, stops: this.stops }
+  }
+}
+
+class Touches {
+  count = 0
+  time = 0
+  last = Number.NEGATIVE_INFINITY
+
+  see(t) {
+    const wait = t - this.last
+    this.last = t
+    if (wait >= END) return
+    this.count++
+    this.time += wait
+  }
+
+  read() {
+    return this.time > 0 ? (this.count * 1000) / this.time : null
+  }
+}
 
 function Fixture() {
   const renderer = mode === "off" ? { worker: false } : {}
+  const keepalive = mode === "nokeepalive" ? { scrollKeepalive: false } : {}
   const glass = { force3D: true, options: glassPresets.regular, color: glassColors.light }
+  // an orb drifts 155px right of where it starts: one that leaves its container (overflow hidden) altogether is out of
+  // view, and isn't drawn
+  const span = narrow ? innerWidth - 170 : 670
   return (
-    <GlassProvider blur={2} {...renderer}>
+    <GlassProvider blur={2} {...renderer} {...keepalive}>
       <main>
         {Array.from({ length: 7 }, (_, index) => (
           <article key={index}><h2>Section {index + 1}</h2><p>Striped cards behind a fixed header and toolbar.</p></article>
@@ -38,9 +110,11 @@ function Fixture() {
           {Array.from({ length: 16 }, (_, index) => {
             const size = 72 + (index * 19) % 46
             const top = index < 8 ? index * 6 + 60 : innerHeight - 325 + (index - 8) * 10
+            // on a phone the orbs are spread over the viewport, so every one stays on screen and is drawn
+            const left = narrow ? 5 + (index * 117) % span : `calc(50% + ${(index * 117) % 670 - 440}px)`
             return (
               <Glass {...glass} layer={1} key={index} className="orb" style={{
-                position: "absolute", width: size, height: size, left: `calc(50% + ${(index * 117) % 670 - 440}px)`,
+                position: "absolute", width: size, height: size, left,
                 top, animationDuration: `${2.5 + (index % 5) * 0.6}s`,
                 animationDelay: `${-index * 0.37}s`,
               }}>{null}</Glass>
@@ -48,8 +122,14 @@ function Fixture() {
           })}
         </div>
       )}
+      {scene === "manual" && <div id="prompt" glass-ignore="">Wait…</div>}
     </GlassProvider>
   )
+}
+
+const prompt = (text) => {
+  const element = document.querySelector("#prompt")
+  if (element) element.textContent = text
 }
 
 async function send(path, data) {
@@ -114,18 +194,30 @@ async function run() {
   }
   if (startupMs == null) throw new Error(`Expected ${expected} initialized 3D canvases. Got ${JSON.stringify(canvases())}. ${errors.join(" ")}`)
   const startMode = canvases()
+  const keepalive = document.querySelector("._polinetwork_glass-scroll-keepalive") !== null
+  const coarse = matchMedia("(pointer: coarse)").matches
   let target = 0
   let scrollCommands = 0
-  const interval = scene === "idle" ? null : setInterval(() => {
+  const interval = scene === "idle" || external ? null : setInterval(() => {
     target = target === 0 ? 1050 : 0
     scrollCommands++
     window.scrollTo({ top: target, behavior: "smooth" })
   }, 650)
+  if (scene === "flick") await send("drive", { viewport: [innerWidth, innerHeight] })
+  if (scene === "manual") {
+    prompt("Flick the page up and down until it says done")
+    // waits for the first finger, so the countdown starts once someone is there
+    await new Promise((resolve) => window.addEventListener("touchstart", resolve, { once: true }))
+  }
   await sleep(1100)
 
   const gaps = []
   const workerSamples = []
   let nextWorkerSampleAt = 500
+  const scrollReports = new Changes()
+  const touches = new Touches()
+  const onTouchMove = (event) => touches.see(event.timeStamp)
+  window.addEventListener("touchmove", onTouchMove, { passive: true, capture: true })
   await send("start")
   let lastFrame = await frame()
   const start = lastFrame
@@ -140,6 +232,7 @@ async function run() {
     gaps.push(now - lastFrame)
     lastFrame = now
     const position = scrollY
+    scrollReports.see(now, position)
     if (position !== lastScroll) movingFrames++
     travel += Math.abs(position - lastScroll)
     lastScroll = position
@@ -151,10 +244,14 @@ async function run() {
   }
   const drawAtEnd = drawTotals()
   if (interval !== null) clearInterval(interval)
+  window.removeEventListener("touchmove", onTouchMove, { capture: true })
+  prompt("Done")
 
   const endMode = canvases()
   if (hidden) throw new Error(`The page was hidden for ${hidden} sampled frames`)
-  if (scene !== "idle" && travel < duration) throw new Error(`Only scrolled ${travel}px in ${duration}ms`)
+  // a flick coasts and stops between fingers, where a scripted scroll keeps moving
+  const minimum = external ? duration / 4 : duration
+  if (scene !== "idle" && travel < minimum) throw new Error(`Only scrolled ${travel}px in ${duration}ms`)
   if (endMode.main !== startMode.main || endMode.worker !== startMode.worker) {
     throw new Error(`Renderer changed during the run: ${JSON.stringify({ startMode, endMode })}`)
   }
@@ -162,6 +259,7 @@ async function run() {
   const response = await send("result", {
     elapsedMs, gaps, startupMs, refreshMs, travel, movingFrames, scrollCommands: scrollCommands - commandsAtStart,
     workerSamples, drawAtStart, drawAtEnd, expected, ...endMode, gpu, errors,
+    scroll: scrollReports.read(), touchHz: touches.read(), keepalive, coarse,
     viewport: [innerWidth, innerHeight, devicePixelRatio], screen: [screen.width, screen.height, screenX, screenY], focused: document.hasFocus(),
     touch: navigator.maxTouchPoints, userAgent: navigator.userAgent,
   })

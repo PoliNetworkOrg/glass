@@ -24,7 +24,7 @@ insert(renderer, '      ctx?.drawImage(source, sx, sy, state.width, state.height
        '''      if (ctx) {
         ctx.drawImage(source, sx, sy, state.width, state.height, 0, 0, state.width, state.height)
         drawBenchmark.canvases++
-        if (state.width === 680) drawBenchmark.fixed++
+        if (state.width === 680 || state.width === 360) drawBenchmark.fixed++
       }
 ''')
 insert(renderer, '    if (source instanceof ImageBitmap) source.close()\n',

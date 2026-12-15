@@ -2,14 +2,19 @@
 set -eu
 
 if [ "$#" -ne 3 ]; then
-  printf '%s\n' 'Usage: sh build.sh <repository-path> <base-ref> <head-ref>' >&2
+  printf '%s\n' 'Usage: sh build.sh <repository-path> <base-ref> <head-ref|WORKTREE>' >&2
   exit 2
 fi
 
 harness=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo=$(git -C "$1" rev-parse --show-toplevel)
-base=$(git -C "$repo" rev-parse --verify "$2^{commit}")
-head=$(git -C "$repo" rev-parse --verify "$3^{commit}")
+# WORKTREE builds the files as they are on disk, committed or not (untracked ones too, unless ignored), so a change can
+# be measured before it is committed
+resolve_revision() {
+  if [ "$1" = WORKTREE ]; then printf '%s\n' WORKTREE; else git -C "$repo" rev-parse --verify "$1^{commit}"; fi
+}
+base=$(resolve_revision "$2")
+head=$(resolve_revision "$3")
 build_dir=${BUILD_DIR:-$harness/build}
 
 if [ ! -f "$repo/node_modules/vite/bin/vite.js" ] || [ ! -d "$repo/packages/glass/node_modules" ]; then
@@ -27,9 +32,17 @@ build_revision() (
   dest="$build_dir/$name"
   rm -f "$dest/revision"
 
-  git -C "$repo" archive --output="$source_dir/revision.tar" "$rev"
-  tar -xf "$source_dir/revision.tar" -C "$source_dir"
-  rm "$source_dir/revision.tar"
+  if [ "$rev" = WORKTREE ]; then
+    (cd "$repo" && git ls-files -co --exclude-standard | while IFS= read -r file; do
+      [ -f "$file" ] && printf '%s\n' "$file"
+    done | tar -cf - -T -) | tar -xf - -C "$source_dir"
+    label="$(git -C "$repo" rev-parse HEAD) + working tree"
+  else
+    git -C "$repo" archive --output="$source_dir/revision.tar" "$rev"
+    tar -xf "$source_dir/revision.tar" -C "$source_dir"
+    rm "$source_dir/revision.tar"
+    label=$rev
+  fi
   ln -s "$repo/node_modules" "$source_dir/node_modules"
   ln -s "$repo/packages/glass/node_modules" "$source_dir/packages/glass/node_modules"
   cp "$harness/index.html" "$harness/fixture.jsx" "$source_dir/"
@@ -39,7 +52,7 @@ build_revision() (
 
   cd "$source_dir"
   node "$repo/node_modules/vite/bin/vite.js" build --base "/$name/" --outDir "$dest/dist" --emptyOutDir
-  printf '%s\n' "$rev" > "$dest/revision"
+  printf '%s\n' "$label" > "$dest/revision"
 )
 
 build_revision base "$base"

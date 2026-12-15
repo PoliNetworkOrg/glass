@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="data:,">
-  <title>Glass PR #9 benchmark</title>
+  <title>Glass benchmark</title>
   <style>
     * { box-sizing: border-box }
     html { color-scheme: light; scrollbar-width: none }
@@ -24,6 +24,15 @@
     .bar { width: 100%; height: 68px; border-radius: 28px; display: grid; place-items: center }
     .orbs { position: fixed; inset: 0; z-index: 2; pointer-events: none; overflow: hidden }
     .orb { position: absolute; border-radius: 50%; animation: drift ease-in-out infinite alternate }
+    /* a phone: bars of a width the draw counters know (instrument.py), and the orbs spread over the viewport */
+    @media (max-width: 719px) {
+      main { padding: 120px 12px }
+      .fixed { left: calc(50% - 180px); width: 360px }
+    }
+    #prompt {
+      position: fixed; left: 50%; top: 50%; z-index: 3; transform: translate(-50%, -50%); padding: 12px 18px;
+      border-radius: 14px; background: #172554; color: white; font-weight: 600; pointer-events: none; text-align: center;
+    }
     @keyframes drift {
       from { transform: translate(-55px, -100px) }
       to { transform: translate(155px, 185px) }

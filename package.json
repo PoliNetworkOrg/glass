@@ -9,7 +9,8 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "biome check .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "bench": "sh benchmarks/browser/bench.sh"
   },
   "dependencies": {
     "@polinetwork/glass": "link:packages/glass",
