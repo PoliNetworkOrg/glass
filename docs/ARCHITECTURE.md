@@ -403,17 +403,20 @@ The renderer can't just hand each glass its own canvas: a canvas can't be shared
 canvases would bring the context cap back. So (`show()`):
 
 1. The glasses drawn this frame are laid out **side by side in rows** on the renderer's canvas (rows wrap at 2048px
-   or the widest glass). An OffscreenCanvas is sized to exactly that on every frame: its bitmap (step 3) takes its
-   buffer and it gets a new one as big as itself either way, so one grown once for every glass on the page (1819x352
-   on a phone, at load) was 2.5MB of bitmap on every frame of a scroll that only redraws the header and the tab bar,
-   against about 250KB sized to them. Safari counts every bitmap as memory to collect, and that size of it ran a full
-   collection, 40–60ms with nothing drawn, about every 220ms of a flick. A plain `<canvas>` (no OffscreenCanvas) is
-   copied from directly and only ever grows, since there resizing is what costs.
+   or the widest glass). The canvas only ever grows: resizing it costs about 2ms in Chromium (WebKit, about 0.1ms), and
+   sized to what is drawn on each frame it was resized on every frame that drew a different set of glass, one in seven
+   while the showcase scrolls, about half of what the renderer cost there. In Firefox, which copies from a bitmap (step
+   3), it is sized to exactly that on every frame instead: the bitmap takes its buffer and it gets a new one as big as
+   itself either way, so one grown once for every glass on the page (1819x352 on a phone, at load) would make 2.5MB of
+   bitmap on every frame of a scroll that only redraws the header and the tab bar, against about 250KB sized to them.
 2. Each glass's `output` is `blitFramebuffer`'d into its slot. GL counts rows from the bottom, hence the flip in the
    slot's y.
-3. The canvas is taken **as one bitmap** (`transferToImageBitmap()`) and each glass's own 2D canvas gets a `drawImage`
-   of its piece. One bitmap, not one copy per glass: Firefox reads a WebGL canvas back to the CPU on every copy (137ms
-   a frame for 16 glasses, against 12ms with one bitmap). In Chrome either is a fraction of a millisecond.
+3. Each glass's own 2D canvas gets a `drawImage` of its piece, **from the renderer's canvas itself**, except in Firefox
+   (`COPY_FROM_BITMAP`), where the canvas is first taken as one bitmap (`transferToImageBitmap()`): Firefox reads a
+   WebGL canvas back to the CPU on every copy from it (137ms a frame for 16 glasses, against 12ms with one bitmap). Not
+   elsewhere: to make the bitmap WebKit waits for the GPU to finish the frame, 1.2–1.6ms of every frame on an iPhone
+   against about 0.1ms copying from the canvas (and less than WebGPU drawing straight into each glass's canvas, 0.3ms),
+   and in Chromium either costs the same.
 4. A glass's 2D canvas is resized only when its size changed (resizing clears it; it is drawn right after).
 
 Only the glasses that were drawn *this frame* go through `show()`; the others keep what their canvas shows.

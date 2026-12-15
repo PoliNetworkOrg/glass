@@ -121,6 +121,13 @@ export type GlassTarget = {
 
 /** How wide the canvas the glasses are copied to is let to grow before they are put on more rows */
 const ROW_WIDTH = 2048
+/**
+ * The glasses are copied from a bitmap of the renderer's canvas, not from the canvas itself, in Firefox only. Firefox
+ * reads a WebGL canvas back to the CPU on every copy from it, 137ms a frame for 16 glasses, and once to make a bitmap.
+ * WebKit waits for the GPU to finish the frame to make one: 1.2 to 1.6ms of every frame on an iPhone, against 0.1ms to
+ * copy from the canvas. Chromium costs the same either way. (Firefox on iOS is WebKit, and says FxiOS.)
+ */
+const COPY_FROM_BITMAP = typeof navigator !== "undefined" && /\bFirefox\//.test(navigator.userAgent)
 /** How much of what is around a glass is in the picture of what it has over its glass, in px */
 export const OVERLAY_MARGIN = 8
 /** How much more than its frost reads is drawn behind a higher layer, around its glass, in px */
@@ -1002,13 +1009,14 @@ export class GlassRenderer {
     }
     const height = y + rowHeight
 
-    // Taken as a bitmap (an OffscreenCanvas), the canvas is exactly as big as what is drawn on this frame: the bitmap
-    // takes its buffer, and it gets a new one as big as itself either way, so a canvas grown once for every glass on the
-    // page (1819x352 on a phone, at load) made 2.5MB of bitmap on every frame of a scroll that redraws a header and a tab
-    // bar. Safari counts that as memory to collect, and ran a full collection, 40 to 60ms with nothing drawn, about every
-    // 220ms of a flick. Copied from directly (a <canvas>), it only ever grows: there resizing is what costs.
+    // Copied from directly, the canvas only ever grows: resizing it costs, about 2ms each time in Chromium, and with a
+    // canvas sized to what is drawn on each frame that was every frame on which a different set of glass was drawn, one
+    // in seven while the showcase scrolls. Taken as a bitmap (Firefox, see `COPY_FROM_BITMAP`), it is exactly as big as
+    // what is drawn on this frame: the bitmap takes its buffer, and it gets a new one as big as itself either way, so a
+    // canvas grown once for every glass on the page (1819x352 on a phone, at load) made 2.5MB of bitmap on every frame of
+    // a scroll that redraws a header and a tab bar, memory the browser has to collect.
     const canvas = this.canvas
-    const bitmap = "transferToImageBitmap" in canvas
+    const bitmap = COPY_FROM_BITMAP && "transferToImageBitmap" in canvas
     if (bitmap ? canvas.width !== width || canvas.height !== height : canvas.width < width || canvas.height < height) {
       canvas.width = bitmap ? width : Math.max(canvas.width, width)
       canvas.height = bitmap ? height : Math.max(canvas.height, height)
@@ -1037,7 +1045,7 @@ export class GlassRenderer {
     })
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
-    const source = "transferToImageBitmap" in canvas ? canvas.transferToImageBitmap() : canvas
+    const source = bitmap ? (canvas as OffscreenCanvas).transferToImageBitmap() : canvas
     drawn.forEach(({ target, state }, i) => {
       const [sx, sy] = slots[i]
       const out = target.canvas
