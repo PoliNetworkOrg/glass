@@ -1,7 +1,7 @@
 # Glass browser benchmark
 
-Compares two Git revisions of the glass in real browsers: a phone emulated in desktop Chrome, and a real phone over
-Wi-Fi. It reports frame pacing, CPU, how often the page hears of the scroll, how often the glass is drawn, and every
+Compares two Git revisions of the glass in real browsers: desktop Chrome and Firefox, a phone emulated in Chrome,
+Safari in Xcode's iOS Simulator, and a real iPhone, by cable or over Wi-Fi. It reports frame pacing, CPU, how often the page hears of the scroll, how often the glass is drawn, and every
 error. Each round runs the base and the head's settings back to back in a balanced order. A metric gets a verdict only
 when it moved the same way, past its noise, in every round.
 
@@ -47,11 +47,13 @@ Set `SCENES` to a comma-separated list. The default is `scroll,stress`.
   before the next one (`FLICK_PX`, `FLICK_SPEED`). Chrome makes them as real touch input through DevTools. This is the
   path a phone takes: the glass draws ahead of the scroll by a frame after a `touchstart`, and the touch moves are
   counted. Chrome only.
-- **manual**: the page asks for a finger and waits for one, then measures while you flick it. Device only.
+- **manual**: the page asks for a finger and waits for one, then measures while you flick it. `device`, `iphone` and
+  `ios-simulator` only.
 
 ## Browsers
 
-`BROWSERS` takes a comma-separated list. It defaults to every installed one of `chrome`, `chrome-mobile` and `firefox`.
+`BROWSERS` takes a comma-separated list. It defaults to every installed one of `chrome`, `chrome-mobile` and `firefox`,
+plus `ios-simulator` where Xcode has an iPhone simulator. `iphone` and `device` only run when named.
 Set `CHROME` and `FIREFOX` to the executables if they live outside `/Applications`.
 
 ### A phone in Chrome: `chrome-mobile`
@@ -66,7 +68,40 @@ the worker's 120 a second timer, which only Safari gets. It also doesn't reprodu
 GPU and memory of a phone. Use it to catch regressions in the mobile paths quickly. Use a device for numbers that
 describe an iPhone.
 
-### A real phone: `device`
+### Safari in the iOS Simulator: `ios-simulator`
+
+This is the iPhone's WebKit, on the Mac's GPU, with nothing to set up beyond Xcode and an iOS runtime. The runner boots
+the simulator (`SIMULATOR`, a name or UDID; by default a booted iPhone, else the newest) and opens its address in
+Safari with `simctl openurl`. The simulator shares this machine's network, so nothing listens beyond loopback.
+
+Unlike Chrome, it runs the code paths Safari on iOS takes. The page's frames are held to 60 a second and the worker
+draws the glass on its 120 a second timer (`workerHz` near 120). The page also hears of the scroll late, with gaps of
+150ms and more, like a real iPhone. Its CPU is that of Safari's own processes in the simulator: `MobileSafari` and the
+`com.apple.WebKit` web content, GPU and networking processes. Those run on the Mac's CPU and GPU, so CPU and frame
+times rank variants but don't predict a phone's.
+
+There is no automated touch in the simulator. Xcode's `simctl` has no touch input, and `safaridriver` touch and mouse
+actions on iOS hang its session (Safari 27.3). Scripted scroll covers the scroll, stress and idle scenes. `manual`
+works with the pointer dragging in the Simulator window.
+
+### A real iPhone by cable: `iphone`
+
+```sh
+BROWSERS=iphone SCENES=scroll,stress pnpm bench
+```
+
+The runner finds the iPhone paired with this Mac with `devicectl` (`IPHONE`, a name or UDID; by default the one on a
+cable, else the first). Then it opens the runner's address in Safari on it, so nothing has to be typed on the phone.
+The phone needs:
+
+- to be paired: connect it by cable once, unlock it and trust this computer; Developer Mode on (Settings › Privacy &
+  Security), which Xcode asks for when it first sees the phone;
+- to be on the Mac's Wi-Fi. The pages travel over the network, while the cable only tells Safari to open them.
+
+If the phone hasn't opened the address after 20 seconds, for example because it was locked, the runner opens it again
+and says so. Everything below for `device` applies too, the 60fps flag above all.
+
+### A real phone over Wi-Fi: `device`
 
 ```sh
 BROWSERS=device SCENES=scroll,stress pnpm bench
@@ -87,7 +122,7 @@ Before an iPhone run:
 - **Auto-Lock off, or longer than the run**, and Safari in front. A trial on a hidden page fails.
 - **The same orientation and zoom throughout.** A batch whose viewport changed is left out of the summary.
 
-There is no CPU figure from a device. The frame and scroll numbers, the worker's draw rate and the draw counters (see
+There is no CPU figure from a phone. The frame and scroll numbers, the worker's draw rate and the draw counters (see
 below) are what tell the variants apart there. `SCENES=manual` measures real flicks. A finger isn't repeatable, so it
 takes more rounds to give a verdict.
 

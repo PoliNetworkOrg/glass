@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process"
-import { createReadStream, existsSync } from "node:fs"
+import { createReadStream, existsSync, readFileSync, rmSync } from "node:fs"
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { cpus, networkInterfaces, release, tmpdir } from "node:os"
@@ -16,13 +16,26 @@ const browserPaths = {
   firefox: process.env.FIREFOX ?? "/Applications/Firefox.app/Contents/MacOS/firefox",
 }
 browserPaths["chrome-mobile"] = browserPaths.chrome
-// device is a phone (or any browser) on the same network, opened by hand: nothing is launched for it
-const knownBrowsers = ["chrome", "chrome-mobile", "firefox", "device"]
+// device is a phone (or any browser) on the same network, opened by hand: nothing is launched for it. iphone is the same
+// for an iPhone paired with this Mac (by cable, or over the network once paired), whose Safari is opened with devicectl.
+// ios-simulator is Safari in an iPhone of Xcode's Simulator, booted and pointed at the runner with simctl
+const knownBrowsers = ["chrome", "chrome-mobile", "firefox", "device", "iphone", "ios-simulator"]
+/** Browsers the runner doesn't launch, which open its address and go through the trials on their own */
+const remoteBrowsers = ["device", "iphone", "ios-simulator"]
 const installed = ["chrome", "chrome-mobile", "firefox"].filter((browser) => existsSync(browserPaths[browser]))
+// the only WebKit of an iPhone on a Mac, so it runs by default wherever Xcode has an iPhone simulator
+const hasSimulator = () => {
+  try {
+    return simulators().some((device) => device.name.startsWith("iPhone"))
+  } catch {
+    return false
+  }
+}
+if (!process.env.BROWSERS && process.platform === "darwin" && hasSimulator()) installed.push("ios-simulator")
 const browsers = (process.env.BROWSERS ?? installed.join(",")).split(",")
 const knownScenes = ["scroll", "stress", "idle", "flick", "manual"]
 /** Scenes only some browsers can run: flick needs the DevTools protocol to touch, manual a finger on a device */
-const sceneBrowsers = { flick: ["chrome", "chrome-mobile"], manual: ["device"] }
+const sceneBrowsers = { flick: ["chrome", "chrome-mobile"], manual: remoteBrowsers }
 const scenes = (process.env.SCENES ?? "scroll,stress").split(",")
 /**
  * What is compared: base is the base build; the others are the head build with the provider's defaults (default), with
@@ -34,6 +47,10 @@ const defaultRenderer = process.env.DEFAULT_RENDERER ?? "worker"
 const baseRenderer = process.env.BASE_RENDERER ?? "any"
 const expectedRenderer = { base: baseRenderer, default: defaultRenderer, off: "main", nokeepalive: defaultRenderer }
 const cpuThrottle = Number(process.env.CPU_THROTTLE ?? 4)
+/** The simulator to run in, by name or UDID: by default a booted iPhone, or else the newest available one */
+const simulatorChoice = process.env.SIMULATOR
+/** The paired iPhone to run on, by name or UDID: by default the only one, or the first that is connected */
+const iphoneChoice = process.env.IPHONE
 const [mobileWidth, mobileHeight, mobileScale] = (process.env.MOBILE_VIEWPORT ?? "390x844x3").split("x").map(Number)
 /** The touch flicks of the flick scene: how far the finger moves and how fast, in CSS px and px/s */
 const flickPx = Number(process.env.FLICK_PX ?? 600)
@@ -44,7 +61,8 @@ const builds = {
   head: resolve(buildDir, "head/dist"),
 }
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" }
-const onDevice = browsers.includes("device")
+// the phones reach the runner over the network; the simulator shares this machine's
+const onDevice = browsers.includes("device") || browsers.includes("iphone")
 // a device reaches the runner over the network, at a port that stays the same between runs
 const host = process.env.HOST ?? (onDevice ? "0.0.0.0" : "127.0.0.1")
 const port = Number(process.env.PORT ?? (onDevice ? 8642 : 0))
@@ -72,21 +90,25 @@ function cpuSeconds(time) {
   return seconds + minutes * 60 + hours * 3600
 }
 
-function processTimes(rootPid) {
-  const processes = execFileSync("ps", ["-axo", "pid=,ppid=,time="], { encoding: "utf8" }).trim().split("\n").map((line) => {
-    const [pid, parent, time] = line.trim().split(/\s+/)
-    return { pid: Number(pid), parent: Number(parent), time: cpuSeconds(time) }
+/** The CPU time of `rootPid` and its descendants, or of those of them whose command matches `only` */
+function processTimes(rootPid, only) {
+  const processes = execFileSync("ps", ["-axo", "pid=,ppid=,time=,command="], { encoding: "utf8" }).trim().split("\n").map((line) => {
+    const [pid, parent, time, ...command] = line.trim().split(/\s+/)
+    return { pid: Number(pid), parent: Number(parent), time: cpuSeconds(time), command: command.join(" ") }
   })
   const times = new Map()
   const visit = (pid) => {
     const process = processes.find((entry) => entry.pid === pid)
     if (!process) return
-    times.set(pid, process.time)
+    if (!only || only.test(process.command)) times.set(pid, process.time)
     for (const child of processes.filter((entry) => entry.parent === pid)) visit(child.pid)
   }
   visit(rootPid)
   return { times, at: performance.now() }
 }
+
+/** Safari's own processes in a simulator: the app and its web content, GPU and networking processes */
+const SIMULATOR_SAFARI = /\/(MobileSafari|com\.apple\.WebKit\.[A-Za-z]+)(\s|$)/
 
 function cpuBetween(start, end) {
   const vanished = [...start.times.keys()].filter((pid) => !end.times.has(pid)).length
@@ -138,6 +160,69 @@ function lanAddress() {
   const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
     (entries ?? []).filter((entry) => entry.family === "IPv4" && !entry.internal).map((entry) => ({ name, address: entry.address })))
   return (addresses.find((entry) => entry.name === "en0") ?? addresses[0])?.address ?? "localhost"
+}
+
+/** The simulators Xcode has, as `xcrun simctl list` describes them */
+function simulators() {
+  const { devices } = JSON.parse(execFileSync("xcrun", ["simctl", "list", "devices", "available", "-j"], { encoding: "utf8" }))
+  return Object.entries(devices).flatMap(([runtime, list]) => list.map((device) => ({ ...device, runtime })))
+    .filter((device) => /\.iOS-/.test(device.runtime))
+}
+
+/** Boots the chosen simulator if it isn't, and returns it with the pid of its launchd, which every app in it runs under */
+async function bootSimulator() {
+  let all
+  try {
+    all = simulators()
+  } catch {
+    throw new Error("No Xcode simulators here: install Xcode and an iOS runtime")
+  }
+  const iphones = all.filter((device) => device.name.startsWith("iPhone"))
+  const device = simulatorChoice
+    ? all.find((entry) => entry.udid === simulatorChoice || entry.name === simulatorChoice)
+    : iphones.find((entry) => entry.state === "Booted") ?? iphones.at(-1)
+  if (!device) throw new Error(simulatorChoice ? `No available simulator is called ${simulatorChoice}` : "No iPhone simulator is available")
+  if (device.state !== "Booted") execFileSync("xcrun", ["simctl", "boot", device.udid])
+  execFileSync("xcrun", ["simctl", "bootstatus", device.udid, "-b"], { stdio: "ignore", timeout: 300000 })
+  // shows it, from inside Xcode where it lives; a simulator without its window still runs
+  try {
+    const developer = execFileSync("xcode-select", ["-p"], { encoding: "utf8" }).trim()
+    execFileSync("open", [join(developer, "Applications/Simulator.app"), "--args", "-CurrentDeviceUDID", device.udid], { stdio: "ignore" })
+  } catch {}
+  const launchd = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n")
+    .find((line) => line.includes("launchd_sim") && line.includes(device.udid))
+  return { ...device, pid: launchd ? Number(launchd.trim().split(/\s+/)[0]) : null }
+}
+
+/** The paired iPhone to run on, as devicectl describes it */
+function pairedIphone() {
+  let devices
+  try {
+    const file = join(tmpdir(), `glass-bench-devices-${process.pid}.json`)
+    execFileSync("xcrun", ["devicectl", "list", "devices", "--quiet", "--json-output", file], { stdio: "ignore" })
+    devices = JSON.parse(readFileSync(file, "utf8")).result.devices
+    rmSync(file, { force: true })
+  } catch {
+    throw new Error("devicectl couldn't list devices: install Xcode, and pair the iPhone with this Mac in Finder or Xcode")
+  }
+  const iphones = devices.filter((device) => device.hardwareProperties?.reality === "physical" && device.hardwareProperties?.deviceType === "iPhone")
+    .map((device) => ({
+      name: device.deviceProperties.name, udid: device.hardwareProperties.udid,
+      os: device.deviceProperties.osVersionNumber, transport: device.connectionProperties?.transportType,
+      paired: device.connectionProperties?.pairingState === "paired",
+    }))
+  const iphone = iphoneChoice
+    ? iphones.find((entry) => entry.udid === iphoneChoice || entry.name === iphoneChoice)
+    : iphones.find((entry) => entry.transport === "wired") ?? iphones[0]
+  if (!iphone) throw new Error(iphoneChoice ? `No paired iPhone is called ${iphoneChoice}` : "No iPhone is paired with this Mac: connect it by cable and trust this computer")
+  if (!iphone.paired) throw new Error(`${iphone.name} isn't paired with this Mac: unlock it and trust this computer`)
+  return iphone
+}
+
+/** Opens `url` in Safari on `iphone`, bringing it to the front */
+function openOnIphone(iphone, url) {
+  execFileSync("xcrun", ["devicectl", "device", "process", "launch", "--quiet", "--device", iphone.udid,
+    "--payload-url", url, "com.apple.mobilesafari"], { stdio: ["ignore", "ignore", "pipe"], timeout: 60000 })
 }
 
 /** A DevTools protocol connection to a browser, with commands sent to one of its pages once `attach` found it */
@@ -292,7 +377,7 @@ async function onResult(current, request, response) {
     await session.drive
     session.drive = null
   }
-  const end = session.child ? processTimes(session.child.pid) : null
+  const end = session.child ? processTimes(session.child.pid, session.only) : null
   let raw = ""
   for await (const chunk of request) raw += chunk
   const data = JSON.parse(raw)
@@ -352,7 +437,7 @@ const server = createServer(async (request, response) => {
         return
       }
       if (url.pathname === "/start") {
-        session.start = session.child ? processTimes(session.child.pid) : null
+        session.start = session.child ? processTimes(session.child.pid, session.only) : null
         response.writeHead(204).end()
         return
       }
@@ -396,6 +481,52 @@ console.log(origin)
 try {
   for (const browser of browsers) {
     const plan = makePlan(browser)
+    if (browser === "ios-simulator") {
+      const simulator = await bootSimulator()
+      console.log(`\n${simulator.name} (${simulator.runtime.split(".").at(-1)}, ${simulator.udid})`)
+      await new Promise((finish, fail) => {
+        // its CPU is that of Safari's processes, which run on this machine under the simulator's launchd
+        const child = simulator.pid ? { pid: simulator.pid } : null
+        session = { device: true, child, only: SIMULATOR_SAFARI, plan, next: 0, start: null, contacted: false }
+        watchProgress(session, browser, finish, fail, Math.max(60000, duration * 3 + 30000))
+        try {
+          execFileSync("xcrun", ["simctl", "openurl", simulator.udid, `${origin}/`])
+        } catch (error) {
+          session.fail(error)
+        }
+      })
+      continue
+    }
+    if (browser === "iphone") {
+      const iphone = pairedIphone()
+      const address = `http://${lanAddress()}:${server.address().port}/`
+      console.log(`\n${iphone.name} (iOS ${iphone.os}, ${iphone.transport === "wired" ? "cable" : "network"}, ${iphone.udid})`)
+      console.log(`Opening ${address} in its Safari: it loads the pages over Wi-Fi, so it has to be on this Mac's network.`)
+      console.log("Keep it unlocked, with the screen on, until the run says it is done.")
+      if (scenes.includes("manual")) console.log("When the page asks, flick it up and down until it says done.")
+      console.log("")
+      await new Promise((finish, fail) => {
+        session = { device: true, plan, next: 0, start: null, contacted: false }
+        watchProgress(session, browser, finish, fail, Math.max(180000, duration * 3 + 30000))
+        // opened again while it hasn't come: a locked phone doesn't open the page, and a phone off the Wi-Fi can't
+        const openPage = () => {
+          if (session.contacted) return clearInterval(retry)
+          try {
+            openOnIphone(iphone, address)
+          } catch (error) {
+            clearInterval(retry)
+            session.fail(new Error(`devicectl couldn't open Safari on ${iphone.name}: ${String(error.stderr ?? error).trim()}`))
+          }
+        }
+        const retry = setInterval(() => {
+          if (!session.contacted) console.log(`${iphone.name} hasn't opened ${address} yet: is it unlocked, and on the same Wi-Fi?`)
+          openPage()
+        }, 20000)
+        openPage()
+      })
+      console.log("\nDone: the phone can be put away")
+      continue
+    }
     if (browser === "device") {
       console.log(`\nOn the phone, on the same Wi-Fi, open  http://${lanAddress()}:${server.address().port}/`)
       console.log("Keep the screen on and Safari in front until the run says it is done.")
