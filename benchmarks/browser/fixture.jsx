@@ -33,8 +33,6 @@ console.error = (...args) => {
 }
 window.addEventListener("error", ({ message }) => record(message))
 window.addEventListener("unhandledrejection", ({ reason }) => record(String(reason)))
-// a lost context doesn't bubble, but a listener on the window still hears it while capturing
-window.addEventListener("webglcontextlost", () => record("A WebGL context was lost"), true)
 
 // What the Frame lab of the demo measures (src/showcase/frame-lab.tsx), here with no UI: how often the page learns
 // where it is scrolled, the longest wait between two positions, the waits the predictor takes for a stop, and how often a
@@ -252,6 +250,8 @@ async function run() {
 
   const endMode = canvases()
   if (hidden || document.visibilityState !== "visible") throw new Error("The page was hidden during the sample")
+  // set by the build (context.py) when the renderer's context is lost: the glass stops updating, even if it comes back
+  if (globalThis.__glassContextLost) throw new Error("The renderer lost its WebGL context")
   // a flick coasts and stops between fingers, where a scripted scroll keeps moving
   const minimum = external ? duration / 4 : duration
   if (scene !== "idle" && travel < minimum) throw new Error(`Only scrolled ${travel}px in ${duration}ms`)

@@ -33,7 +33,8 @@ build_revision() (
   rm -f "$dest/revision"
 
   if [ "$rev" = WORKTREE ]; then
-    (cd "$repo" && git ls-files -co --exclude-standard | while IFS= read -r file; do
+    # quotePath off, or git quotes a name with non-ASCII letters and the copy leaves that file out
+    (cd "$repo" && git -c core.quotePath=false ls-files -co --exclude-standard | while IFS= read -r file; do
       [ -f "$file" ] && printf '%s\n' "$file"
     done | tar -cf - -T -) | tar -xf - -C "$source_dir"
     label="$(git -C "$repo" rev-parse HEAD) + working tree"
@@ -46,6 +47,7 @@ build_revision() (
   ln -s "$repo/node_modules" "$source_dir/node_modules"
   ln -s "$repo/packages/glass/node_modules" "$source_dir/packages/glass/node_modules"
   cp "$harness/index.html" "$harness/fixture.jsx" "$source_dir/"
+  python3 "$harness/context.py" "$source_dir"
   if [ "${INSTRUMENT_DRAW:-0}" = "1" ]; then
     python3 "$harness/instrument.py" "$source_dir"
   fi

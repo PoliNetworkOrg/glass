@@ -235,13 +235,13 @@ class DevTools {
   static async connect(profile, child) {
     const file = join(profile, "DevToolsActivePort")
     const deadline = performance.now() + 20000
-    while (!existsSync(file)) {
-      if (child.exitCode !== null) throw new Error("Chrome exited before it opened DevTools")
-      if (performance.now() > deadline) throw new Error("Chrome didn't open DevTools in 20s")
-      await sleep(100)
-    }
     let text = ""
-    while (!text.includes("\n")) text = await readFile(file, "utf8")
+    while (!text.includes("\n")) {
+      if (exited(child)) throw new Error("Chrome exited before it opened DevTools")
+      if (performance.now() > deadline) throw new Error("Chrome didn't open DevTools in 20s")
+      if (existsSync(file)) text = await readFile(file, "utf8")
+      if (!text.includes("\n")) await sleep(100)
+    }
     const [port, path] = text.trim().split("\n")
     const devtools = new DevTools()
     const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`)
@@ -314,17 +314,54 @@ async function launch(browser, profile, log, url) {
     "--disable-background-networking", "--window-size=1280,920", "--window-position=36,75",
     "--remote-debugging-port=0", "about:blank"]
   const child = spawn(browserPaths[browser], args, { stdio: ["ignore", log.fd, log.fd] })
-  const devtools = await DevTools.connect(profile, child)
-  await devtools.attach()
-  if (browser === "chrome-mobile") {
-    await devtools.send("Emulation.setDeviceMetricsOverride", {
-      width: mobileWidth, height: mobileHeight, deviceScaleFactor: mobileScale, mobile: true,
-    })
-    await devtools.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
-    await devtools.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle })
+  let devtools
+  const start = async () => {
+    devtools = await DevTools.connect(profile, child)
+    await devtools.attach()
+    if (browser === "chrome-mobile") {
+      await devtools.send("Emulation.setDeviceMetricsOverride", {
+        width: mobileWidth, height: mobileHeight, deviceScaleFactor: mobileScale, mobile: true,
+      })
+      await devtools.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
+      await devtools.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle })
+    }
+    await devtools.send("Page.navigate", { url })
   }
-  await devtools.send("Page.navigate", { url })
-  return { child, devtools }
+  // a command Chrome never answers would wait forever, and the caller has no child to stop until this returns
+  try {
+    await within(start(), 30000, `${browser} didn't start in 30s`)
+    return { child, devtools }
+  } catch (error) {
+    devtools?.close()
+    await stop(child)
+    throw error
+  }
+}
+
+function exited(child) {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+/** Rejects with `message` if `promise` hasn't settled in `ms`; what it was waiting for is left to fail on its own */
+async function within(promise, ms, message) {
+  promise.catch(() => {})
+  let timer
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Stops a browser and waits for it to exit: one left running would share the machine with the next browser */
+async function stop(child) {
+  if (exited(child)) return
+  const exit = new Promise((resolve) => child.once("exit", resolve))
+  child.kill("SIGTERM")
+  if (!await Promise.race([exit.then(() => true), sleep(2000).then(() => false)])) {
+    child.kill("SIGKILL")
+    await exit
+  }
 }
 
 /** Touch flicks up and down the page, a finger moving `flickPx` at `flickSpeed` and let go, until `session.driving` ends */
@@ -355,6 +392,8 @@ const report = {
   },
   trials: [],
 }
+// now, so a run that fails before its first trial doesn't leave the last run's results to be summarized
+await writeFile(output, JSON.stringify(report, null, 2))
 let session
 
 /** Checks what a trial reports against what its mode and browser should have given, and returns why not, if not */
@@ -372,12 +411,13 @@ function problems(current, data) {
 }
 
 async function onResult(current, request, response) {
+  // before the last flick is waited for, which runs past the end of the sample
+  const end = session.child ? processTimes(session.child.pid, session.only) : null
   if (session.drive) {
     session.driving = false
     await session.drive
     session.drive = null
   }
-  const end = session.child ? processTimes(session.child.pid, session.only) : null
   let raw = ""
   for await (const chunk of request) raw += chunk
   const data = JSON.parse(raw)
@@ -506,20 +546,23 @@ try {
       if (scenes.includes("manual")) console.log("When the page asks, flick it up and down until it says done.")
       console.log("")
       await new Promise((finish, fail) => {
-        session = { device: true, plan, next: 0, start: null, contacted: false }
-        watchProgress(session, browser, finish, fail, Math.max(180000, duration * 3 + 30000))
+        // its own, not `session`, which the next browser takes over: the timer would open Safari again for that one
+        const phone = { device: true, plan, next: 0, start: null, contacted: false }
+        session = phone
+        let retry
+        watchProgress(phone, browser, () => { clearInterval(retry); finish() }, (error) => { clearInterval(retry); fail(error) },
+          Math.max(180000, duration * 3 + 30000))
         // opened again while it hasn't come: a locked phone doesn't open the page, and a phone off the Wi-Fi can't
         const openPage = () => {
-          if (session.contacted) return clearInterval(retry)
+          if (phone.contacted) return clearInterval(retry)
           try {
             openOnIphone(iphone, address)
           } catch (error) {
-            clearInterval(retry)
-            session.fail(new Error(`devicectl couldn't open Safari on ${iphone.name}: ${String(error.stderr ?? error).trim()}`))
+            phone.fail(new Error(`devicectl couldn't open Safari on ${iphone.name}: ${String(error.stderr ?? error).trim()}`))
           }
         }
-        const retry = setInterval(() => {
-          if (!session.contacted) console.log(`${iphone.name} hasn't opened ${address} yet: is it unlocked, and on the same Wi-Fi?`)
+        retry = setInterval(() => {
+          if (!phone.contacted) console.log(`${iphone.name} hasn't opened ${address} yet: is it unlocked, and on the same Wi-Fi?`)
           openPage()
         }, 20000)
         openPage()
@@ -557,16 +600,7 @@ try {
     } finally {
       if (session) session.driving = false
       launched?.devtools?.close()
-      const child = launched?.child
-      if (child && child.exitCode === null && child.signalCode === null) {
-        const exited = new Promise((resolve) => child.once("exit", resolve))
-        child.kill("SIGTERM")
-        // one left running would share the machine with the next browser, so it is killed and waited for
-        if (!await Promise.race([exited.then(() => true), sleep(2000).then(() => false)])) {
-          child.kill("SIGKILL")
-          await exited
-        }
-      }
+      if (launched) await stop(launched.child)
       await log.close()
       await rm(profile, { recursive: true, force: true, maxRetries: 3 })
     }

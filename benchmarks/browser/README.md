@@ -7,7 +7,7 @@ when it moved the same way, past its noise, in every round.
 
 ## Quick start
 
-Start at the repository root, with Node 24 or newer, pnpm and Chrome.
+Start at the repository root, with Node 24 or newer, pnpm, Python 3 and Chrome.
 
 ```sh
 pnpm install --frozen-lockfile

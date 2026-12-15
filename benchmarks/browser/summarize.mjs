@@ -48,12 +48,14 @@ const floors = {
   fixedHz: { abs: 2 },
 }
 
-/** Draws a second, 0 when nothing drew (the totals only take a time when they change), null without the totals */
-function drawRate({ drawAtStart: start, drawAtEnd: end }, key) {
-  if (!start || !end) return null
-  const count = end[key] - start[key]
-  if (end.time <= start.time) return count === 0 ? 0 : null
-  return count * 1000 / (end.time - start.time)
+/**
+ * Draws a second over the whole sample, null without the totals. Not over the time between the first and last draw:
+ * glass that doesn't change isn't drawn, so a page that scrolled for a second of four drew at a quarter of its rate
+ */
+function drawRate({ drawAtStart: start, drawAtEnd: end, elapsedMs }, key) {
+  if (!start || !end || !elapsedMs) return null
+  const rate = (end[key] - start[key]) * 1000 / elapsedMs
+  return Number.isFinite(rate) ? rate : null
 }
 
 function median(values) {

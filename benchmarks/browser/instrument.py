@@ -13,8 +13,8 @@ def insert(path, target, replacement):
 root = Path(sys.argv[1]) / "packages/glass/src/3D"
 renderer = root / "renderer.ts"
 hook = '''
-type DrawBenchmark = { batches: number; canvases: number; fixed: number; time: number; lastReport: number }
-const drawBenchmark = { batches: 0, canvases: 0, fixed: 0, time: 0, lastReport: 0 }
+type DrawBenchmark = { batches: number; canvases: number; fixed: number; time: number }
+const drawBenchmark = { batches: 0, canvases: 0, fixed: 0, time: 0 }
 const benchmarkGlobal = globalThis as typeof globalThis & { __glassDrawTotals?: DrawBenchmark }
 
 '''
@@ -33,8 +33,8 @@ insert(renderer, '    if (source instanceof ImageBitmap) source.close()\n',
     drawBenchmark.time = performance.timeOrigin + performance.now()
     if (typeof document !== "undefined") {
       benchmarkGlobal.__glassDrawTotals = drawBenchmark
-    } else if (drawBenchmark.time - drawBenchmark.lastReport >= 250) {
-      drawBenchmark.lastReport = drawBenchmark.time
+    } else {
+      // with every batch, so the totals the page reads at either end of a sample are those of its last frame
       globalThis.postMessage({ type: "__glassDrawTotals", totals: drawBenchmark })
     }
 ''')
