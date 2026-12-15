@@ -403,20 +403,41 @@ function prepare(sheet: CSSStyleSheet, fonts: Set<string>, fontsKey: string): Pr
 
 /** A glass: the element its layers are drawn in */
 const GLASS = ":has(> ._polinetwork_glass-content)"
+/** The cascade layer of the defaults the picture gives the page, see GLASS_STACK_CSS */
+const BASE_LAYER_NAME = "_polinetwork_glass_base"
 /**
  * The layers of a glass (its drop shadow, its ring, its tint) are under what it holds with a z-index of -1, and WebKit
  * doesn't paint a box with such children in an SVG image at all, with all it holds: a CSS glass on the page (a card,
  * the footer, a field) was missing from its picture on iOS, text included, and so from under any 3D glass over it.
  * In the picture they are put in the same order without one: the layers at 0, what the glass holds at 1 over them.
- * That is with no weight (`:where`), so what the page gives what the glass holds (`absolute`, a z-index) still holds.
+ *
+ * What the glass holds gets that as a default, below every rule of the page: in a cascade layer declared before all of
+ * the page's CSS ({@link BASE_LAYER}), which loses to the page's own layers and to its CSS outside any. Without a
+ * weight (`:where`) but outside a layer, it beat the utilities of Tailwind v4, which are in one: a link laid over a card
+ * (`absolute inset-0`) became `relative`, an empty item of the card's column, and the card and all the page below it
+ * came out 30px lower in the picture than on the page.
  */
 const GLASS_STACK_CSS = `
 ${GLASS} { z-index: 0 !important; }
 ${GLASS} > ._polinetwork_glass-drop, ${GLASS} > ._polinetwork_glass-ring, ${GLASS} > ._polinetwork_glass-content {
   z-index: 0 !important;
 }
-:where(${GLASS} > :not([class*="_polinetwork_glass"])) { position: relative; z-index: 1; }
+@layer ${BASE_LAYER_NAME} {
+  ${GLASS} > :not([class*="_polinetwork_glass"]) { position: relative; z-index: 1; }
+}
 `
+
+/** Declares the layer of the defaults of the picture: put before all the page's CSS, it is the weakest layer of all */
+const BASE_LAYER = `@layer ${BASE_LAYER_NAME};`
+
+/**
+ * The picture is a new document, where every CSS animation of the page starts over from its first frame, and stays
+ * there: an entrance that rises and fades in (a heading 10px low at 65% opacity) was bent by the glass low and faded
+ * for as long as the picture lasted, well after it had settled on the page. In the picture each one is as it ends,
+ * as if it had run for ever: where it stays (`forwards`), or the element as styled once it is done. One that loops is
+ * at some point of its loop. The delay is a time, so it doesn't touch an animation driven by the scroll.
+ */
+const SETTLED_CSS = "*, *::before, *::after { animation-delay: -100000s !important; }"
 
 /** All of the page's CSS. `ignore`: without what is marked to be left out, as the picture of the page needs it */
 async function pageCss(ignore = true) {
@@ -424,7 +445,9 @@ async function pageCss(ignore = true) {
   const fontsKey = [...fonts].sort().join(",")
   const sheets = [...document.styleSheets, ...document.adoptedStyleSheets]
   const parts = await Promise.all(sheets.map((sheet) => prepare(sheet, fonts, fontsKey)))
-  parts.push(GLASS_STACK_CSS)
+  // first of all, which is what makes its layer the weakest
+  parts.unshift(BASE_LAYER)
+  parts.push(GLASS_STACK_CSS, SETTLED_CSS)
   // The glass doesn't see itself, nor anything marked to be left out, but they keep their place in the layout. The
   // layers are left out too: the renderer draws them where they are on each frame, from pictures of their own.
   if (ignore) {
@@ -552,7 +575,16 @@ export async function snapshot(blur = 0): Promise<Snapshot> {
   const copy = page.cloneNode(true) as HTMLElement
   // the picture is as wide as everything on the page, which is wider than the page itself where something overflows
   // it: the copy of <html> keeps the width of the page, or what is centered or wraps in it would be laid out wider
-  copy.style.width = getComputedStyle(page).width
+  const pageStyle = getComputedStyle(page)
+  copy.style.width = pageStyle.width
+  // On the page the overflow of <html> is the window's, and so is that of <body> where <html> has none: neither box
+  // scrolls or clips. In the picture <html> isn't the root, so each would be a box that scrolls: a body with
+  // `overflow-y: scroll` drew a scrollbar of its own, where scrollbars take room, and the page was laid out narrower
+  // in it, everything centered 7px to the left.
+  copy.style.setProperty("overflow", "visible", "important")
+  if (pageStyle.overflowX === "visible" && pageStyle.overflowY === "visible") {
+    copy.querySelector("body")?.style.setProperty("overflow", "visible", "important")
+  }
   const [css] = await Promise.all([pageCss(), copyState(page, copy)])
 
   // what the page styles with is replaced by its CSS in one sheet, and what only matters to a live page is dropped
