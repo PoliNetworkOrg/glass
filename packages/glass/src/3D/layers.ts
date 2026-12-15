@@ -25,10 +25,6 @@ type Watched = {
   opacity: string
   /** It is in a box fixed to the screen: asked the first time it is read */
   fixed: boolean | null
-  /** The boxes around it that clip it, looked for the first time it is read and again after the window resizes */
-  clippers: Clipper[] | null
-  /** The value of {@link resizes} when they were looked for */
-  clippersAt: number
 }
 
 /** A box around a layer that clips what overflows it, on one axis or both */
@@ -50,11 +46,6 @@ export function inFixedBox(element: Element) {
 const listeners = new Set<() => void>()
 let users = 0
 let observer: MutationObserver | null = null
-/** How many times the window has resized: what clips a layer is looked for again after it does (a media query) */
-let resizes = 0
-const onResize = () => {
-  resizes++
-}
 
 function refresh() {
   const found: BoxElement[] = []
@@ -92,8 +83,6 @@ function refresh() {
       scale: "",
       opacity: "",
       fixed: null,
-      clippers: null,
-      clippersAt: 0,
     })
   }
   // in the order of the document, which is the order they are drawn in
@@ -108,7 +97,6 @@ function refresh() {
 
 function use() {
   if (users++ > 0) return
-  window.addEventListener("resize", onResize)
   observer = new MutationObserver(refresh)
   observer.observe(document.documentElement, {
     subtree: true,
@@ -121,7 +109,6 @@ function use() {
 
 function release() {
   if (--users > 0) return
-  window.removeEventListener("resize", onResize)
   observer?.disconnect()
   observer = null
   for (const w of watched.values()) forgetPicture(w.layer)
@@ -148,6 +135,7 @@ export function watchLayers() {
   use()
   const stop = watchFrames(() => {
     clipBoxes.clear()
+    clippersFound.clear()
     for (const w of watched.values()) read(w)
     return undefined
   })
@@ -191,11 +179,8 @@ function read(w: Watched) {
   layer.height = height
   layer.center[0] = cx
   layer.center[1] = cy
-  if (w.clippers === null || w.clippersAt !== resizes) {
-    w.clippers = clippersOf(element, style)
-    w.clippersAt = resizes
-  }
-  if (readClip(w.clippers, w.fixed ? 0 : frameScroll.x, w.fixed ? 0 : frameScroll.y, layer)) changed = true
+  const clippers = clippersOf(element.parentElement, placement(style.position))
+  if (readClip(clippers, w.fixed ? 0 : frameScroll.x, w.fixed ? 0 : frameScroll.y, layer)) changed = true
 
   const transform = style.transform
   const rotate = style.rotate
@@ -230,28 +215,88 @@ function read(w: Watched) {
   takePicture(layer, element, deliver(layer), snapshotLayer)
 }
 
-/**
- * The boxes around `element` that clip what overflows them, from the nearest: those whose `overflow` isn't visible on
- * an axis (`hidden`, `clip`, `auto`, `scroll`), and those that contain their paint (`contain: paint`). None past
- * a box fixed to the screen, which nothing around it clips, nor `<body>` or `<html>`, whose `overflow` is the
- * screen's. Only the rectangle of each: its rounded corners and a `clip-path` are left out.
- */
-function clippersOf(element: Element, style: CSSStyleDeclaration) {
-  const found: Clipper[] = []
-  if (style.position === "fixed") return found
-  for (let node = element.parentElement; node; node = node.parentElement) {
-    if (node === document.body || node === document.documentElement) break
-    const s = getComputedStyle(node)
-    // `overflow` and `contain` don't apply to an inline box, and a box with `display: contents` isn't one
-    if (s.display !== "inline" && s.display !== "contents") {
-      const paint = s.contain === "strict" || s.contain === "content" || s.contain.includes("paint")
-      const x = paint || s.overflowX !== "visible"
-      const y = paint || s.overflowY !== "visible"
-      if (x || y) found.push({ element: node, x, y })
-    }
-    if (s.position === "fixed") break
+/** How a box is placed, which says which of the boxes around it hold it, and so can clip it */
+type Placement = "flow" | "absolute" | "fixed"
+
+const placement = (position: string): Placement =>
+  position === "absolute" ? "absolute" : position === "fixed" ? "fixed" : "flow"
+
+/** The computed style of each box looked at, which is live: kept, and read again on every frame */
+const styles = new WeakMap<Element, CSSStyleDeclaration>()
+
+function styleOf(element: Element) {
+  let style = styles.get(element)
+  if (!style) {
+    style = getComputedStyle(element)
+    styles.set(element, style)
   }
-  return found
+  return style
+}
+
+/**
+ * Whether a box holds the boxes in it that are fixed to the screen, which are then placed in it instead (and so also
+ * the ones placed absolutely): a transform, a filter, a perspective, or containment of its layout or its paint
+ */
+function holdsFixed(s: CSSStyleDeclaration) {
+  return (
+    s.transform !== "none" ||
+    s.translate !== "none" ||
+    s.rotate !== "none" ||
+    s.scale !== "none" ||
+    s.perspective !== "none" ||
+    s.filter !== "none" ||
+    s.backdropFilter !== "none" ||
+    s.containerType !== "normal" ||
+    /paint|layout|strict|content/.test(s.contain) ||
+    /transform|perspective|filter/.test(s.willChange)
+  )
+}
+
+/** Whether a box clips what overflows it, and on which axes */
+function clipsOf(s: CSSStyleDeclaration): [boolean, boolean] {
+  // `overflow` and `contain` don't apply to an inline box, and a box with `display: contents` isn't one
+  if (s.display === "inline" || s.display === "contents") return [false, false]
+  const paint = /paint|strict|content/.test(s.contain)
+  return [paint || s.overflowX !== "visible", paint || s.overflowY !== "visible"]
+}
+
+const NO_CLIPPERS: Clipper[] = []
+
+/** What {@link clippersOf} found on this frame, for each box and placement: the layers in the same box share it */
+const clippersFound = new Map<Element, Partial<Record<Placement, Clipper[]>>>()
+
+/**
+ * The boxes from `parent` up that clip a box `placed` so in `parent`, from the nearest: those its overflow is clipped
+ * by, as CSS clips it. A box clips what is placed in it, and what that is placed in: a box placed absolutely is placed
+ * in the nearest box around it that is positioned (or that {@link holdsFixed}), and skips the boxes between, and one
+ * fixed to the screen in the nearest that {@link holdsFixed}, if any. A box clips what overflows it if its `overflow`
+ * isn't visible on an axis (`hidden`, `clip`, `auto`, `scroll`), or it contains its paint (`contain: paint`). Not
+ * `<body>` or `<html>`, whose `overflow` is the screen's. Only the rectangle of each: rounded corners and a `clip-path`
+ * are left out.
+ *
+ * Looked for again on every frame, so a style that changes or a box that moves is followed; each box once a frame.
+ */
+function clippersOf(parent: Element | null, placed: Placement): Clipper[] {
+  if (!parent || parent === document.body || parent === document.documentElement) return NO_CLIPPERS
+  let found = clippersFound.get(parent)
+  const known = found?.[placed]
+  if (known) return known
+  const s = styleOf(parent)
+  const holds = placed === "flow" || (placed === "absolute" ? s.position !== "static" || holdsFixed(s) : holdsFixed(s))
+  let clippers: Clipper[]
+  if (!holds) clippers = clippersOf(parent.parentElement, placed)
+  else {
+    // past it, what counts is how it is placed itself
+    const above = clippersOf(parent.parentElement, placement(s.position))
+    const [x, y] = clipsOf(s)
+    clippers = x || y ? [{ element: parent, x, y }, ...above] : above
+  }
+  if (!found) {
+    found = {}
+    clippersFound.set(parent, found)
+  }
+  found[placed] = clippers
+  return clippers
 }
 
 /** The padding box of each clipper read on this frame, on the screen: layers in the same box (slides) share it */

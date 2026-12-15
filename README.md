@@ -119,8 +119,9 @@ behind the glass it is under. That covers what an animation the compositor runs 
   backgrounds under them (of their ancestors, `<html>` and `<body>` among them), and the glass is drawn from what is
   under the layers, the layers, and what is in front of them. Text over a blob stays over it.
 - **What clips it clips it.** A box around a layer that clips what overflows it (`overflow` other than visible, or
-  `contain: paint`) clips the layer in the glass too, where the box is on every frame: the slides of a carousel show
-  only inside the carousel. Only the rectangle of the box: its rounded corners and a `clip-path` are left out.
+  `contain: paint`) clips the layer in the glass too, as the page clips it (not a layer placed absolutely in a box
+  outside it) and where the box is on every frame: the slides of a carousel show only inside the carousel. Only the
+  rectangle of the box: its rounded corners and a `clip-path` are left out.
 - **Filters are folded in.** The filters of a layer and of its ancestors (`blur()` in particular) are put on its
   picture, with room around it for the blur to spread, so blobs blurred together in a box are drawn blurred though
   each moves on its own.
