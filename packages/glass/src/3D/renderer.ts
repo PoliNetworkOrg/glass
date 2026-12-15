@@ -73,6 +73,11 @@ export type LiveLayer = {
   /** Its transform without the move: x' = a x + c y, y' = b x + d y, y down */
   matrix: [number, number, number, number]
   opacity: number
+  /**
+   * What the boxes around it that clip what overflows them (`overflow` other than visible) leave of it: left, top, right
+   * and bottom, where `center` is. Null where none does.
+   */
+  clip: [number, number, number, number] | null
   visible: boolean
   /** One more whenever any of where it is and how it is drawn changes */
   version: number
@@ -158,7 +163,7 @@ const GLASS_UNIFORMS = [
 ]
 const BLUR_UNIFORMS = ["uSource", "uStep", "uSigma", "uRadius", "uEncoded"]
 const PAGE_UNIFORMS = ["uPage", "uOver", "uMode", "uPageSize", "uRegion", "uScroll"]
-const LAYER_UNIFORMS = ["uPicture", "uCenter", "uHalf", "uMatrix", "uRegion", "uOpacity"]
+const LAYER_UNIFORMS = ["uPicture", "uCenter", "uHalf", "uMatrix", "uRegion", "uOpacity", "uClip"]
 const COMPOSITE_UNIFORMS = [
   "uGlass",
   "uOverlay",
@@ -280,6 +285,9 @@ export const layerHalf = (l: LiveLayer, axis: 0 | 1) => {
   const [a, b, c, d] = l.matrix
   return axis === 0 ? Math.abs(a) * hw + Math.abs(c) * hh : Math.abs(b) * hw + Math.abs(d) * hh
 }
+
+/** No clip: as far as a screen goes, and more */
+const NO_CLIP = 1e7
 
 const followsInDocument = (a: Glass, b: Glass) => {
   const x = a.state.element
@@ -650,7 +658,20 @@ export class GlassRenderer {
       const cy = l.fixed ? l.center[1] : l.center[1] - scrollY
       const hw = layerHalf(l, 0)
       const hh = layerHalf(l, 1)
-      if (cx + hw > rx && cx - hw < rx + rw && cy + hh > ry && cy - hh < ry + rh) layersIn.push(l)
+      // what of it is drawn: its box, and only what its ancestors leave of it
+      let x0 = cx - hw
+      let y0 = cy - hh
+      let x1 = cx + hw
+      let y1 = cy + hh
+      if (l.clip) {
+        const ox = l.fixed ? 0 : scrollX
+        const oy = l.fixed ? 0 : scrollY
+        x0 = Math.max(x0, l.clip[0] - ox)
+        y0 = Math.max(y0, l.clip[1] - oy)
+        x1 = Math.min(x1, l.clip[2] - ox)
+        y1 = Math.min(y1, l.clip[3] - oy)
+      }
+      if (x1 > x0 && y1 > y0 && x1 > rx && x0 < rx + rw && y1 > ry && y0 < ry + rh) layersIn.push(l)
     }
     if (under.length === 0 && layersIn.length === 0) {
       // nothing in it any more: let go of what it was last drawn from
@@ -749,6 +770,12 @@ export class GlassRenderer {
         gl.uniform2f(l.uniforms.uHalf, layer.width / 2 + layer.margin, layer.height / 2 + layer.margin)
         gl.uniform4f(l.uniforms.uMatrix, layer.matrix[0], layer.matrix[1], layer.matrix[2], layer.matrix[3])
         gl.uniform1f(l.uniforms.uOpacity, layer.opacity)
+        const clip = layer.clip
+        if (clip) {
+          const ox = layer.fixed ? 0 : scrollX
+          const oy = layer.fixed ? 0 : scrollY
+          gl.uniform4f(l.uniforms.uClip, clip[0] - ox, clip[1] - oy, clip[2] - ox, clip[3] - oy)
+        } else gl.uniform4f(l.uniforms.uClip, -NO_CLIP, -NO_CLIP, NO_CLIP, NO_CLIP)
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       }
       // and what the page has in front of them

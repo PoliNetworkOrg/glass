@@ -25,7 +25,14 @@ type Watched = {
   opacity: string
   /** It is in a box fixed to the screen: asked the first time it is read */
   fixed: boolean | null
+  /** The boxes around it that clip it, looked for the first time it is read and again after the window resizes */
+  clippers: Clipper[] | null
+  /** The value of {@link resizes} when they were looked for */
+  clippersAt: number
 }
+
+/** A box around a layer that clips what overflows it, on one axis or both */
+type Clipper = { element: Element; x: boolean; y: boolean }
 
 const watched = new Map<BoxElement, Watched>()
 let ids = 0
@@ -43,6 +50,11 @@ export function inFixedBox(element: Element) {
 const listeners = new Set<() => void>()
 let users = 0
 let observer: MutationObserver | null = null
+/** How many times the window has resized: what clips a layer is looked for again after it does (a media query) */
+let resizes = 0
+const onResize = () => {
+  resizes++
+}
 
 function refresh() {
   const found: BoxElement[] = []
@@ -70,6 +82,7 @@ function refresh() {
         fixed: false,
         matrix: [1, 0, 0, 1],
         opacity: 1,
+        clip: null,
         visible: false,
         version: 0,
       },
@@ -79,6 +92,8 @@ function refresh() {
       scale: "",
       opacity: "",
       fixed: null,
+      clippers: null,
+      clippersAt: 0,
     })
   }
   // in the order of the document, which is the order they are drawn in
@@ -93,6 +108,7 @@ function refresh() {
 
 function use() {
   if (users++ > 0) return
+  window.addEventListener("resize", onResize)
   observer = new MutationObserver(refresh)
   observer.observe(document.documentElement, {
     subtree: true,
@@ -105,6 +121,7 @@ function use() {
 
 function release() {
   if (--users > 0) return
+  window.removeEventListener("resize", onResize)
   observer?.disconnect()
   observer = null
   for (const w of watched.values()) forgetPicture(w.layer)
@@ -130,6 +147,7 @@ export const hasLayers = () => liveLayers.list.length > 0
 export function watchLayers() {
   use()
   const stop = watchFrames(() => {
+    clipBoxes.clear()
     for (const w of watched.values()) read(w)
     return undefined
   })
@@ -173,6 +191,11 @@ function read(w: Watched) {
   layer.height = height
   layer.center[0] = cx
   layer.center[1] = cy
+  if (w.clippers === null || w.clippersAt !== resizes) {
+    w.clippers = clippersOf(element, style)
+    w.clippersAt = resizes
+  }
+  if (readClip(w.clippers, w.fixed ? 0 : frameScroll.x, w.fixed ? 0 : frameScroll.y, layer)) changed = true
 
   const transform = style.transform
   const rotate = style.rotate
@@ -205,6 +228,87 @@ function read(w: Watched) {
   if (changed) layer.version++
 
   takePicture(layer, element, deliver(layer), snapshotLayer)
+}
+
+/**
+ * The boxes around `element` that clip what overflows them, from the nearest: those whose `overflow` isn't visible on
+ * an axis (`hidden`, `clip`, `auto`, `scroll`), and those that contain their paint (`contain: paint`). None past
+ * a box fixed to the screen, which nothing around it clips, nor `<body>` or `<html>`, whose `overflow` is the
+ * screen's. Only the rectangle of each: its rounded corners and a `clip-path` are left out.
+ */
+function clippersOf(element: Element, style: CSSStyleDeclaration) {
+  const found: Clipper[] = []
+  if (style.position === "fixed") return found
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    if (node === document.body || node === document.documentElement) break
+    const s = getComputedStyle(node)
+    // `overflow` and `contain` don't apply to an inline box, and a box with `display: contents` isn't one
+    if (s.display !== "inline" && s.display !== "contents") {
+      const paint = s.contain === "strict" || s.contain === "content" || s.contain.includes("paint")
+      const x = paint || s.overflowX !== "visible"
+      const y = paint || s.overflowY !== "visible"
+      if (x || y) found.push({ element: node, x, y })
+    }
+    if (s.position === "fixed") break
+  }
+  return found
+}
+
+/** The padding box of each clipper read on this frame, on the screen: layers in the same box (slides) share it */
+const clipBoxes = new Map<Element, [number, number, number, number]>()
+
+function clipBox(element: Element) {
+  let box = clipBoxes.get(element)
+  if (!box) {
+    // what overflows a box is clipped at its padding box: inside its borders, and its scrollbars
+    const rect = element.getBoundingClientRect()
+    const left = rect.left + element.clientLeft
+    const top = rect.top + element.clientTop
+    box = [left, top, left + element.clientWidth, top + element.clientHeight]
+    clipBoxes.set(element, box)
+  }
+  return box
+}
+
+/**
+ * Puts in `layer.clip` what `clippers` leave of it on this frame, moved by `dx` and `dy` to where its center is (on
+ * the page), or null for none: says whether it changed
+ */
+function readClip(clippers: Clipper[], dx: number, dy: number, layer: LiveLayer) {
+  if (clippers.length === 0) {
+    if (layer.clip === null) return false
+    layer.clip = null
+    return true
+  }
+  let left = Number.NEGATIVE_INFINITY
+  let top = Number.NEGATIVE_INFINITY
+  let right = Number.POSITIVE_INFINITY
+  let bottom = Number.POSITIVE_INFINITY
+  for (const { element, x, y } of clippers) {
+    const box = clipBox(element)
+    if (x) {
+      left = Math.max(left, box[0])
+      right = Math.min(right, box[2])
+    }
+    if (y) {
+      top = Math.max(top, box[1])
+      bottom = Math.min(bottom, box[3])
+    }
+  }
+  // an axis no box clips is as wide as it can be, which the renderer reads as no clip on it
+  left = Number.isFinite(left) ? left + dx : -1e7
+  top = Number.isFinite(top) ? top + dy : -1e7
+  right = Number.isFinite(right) ? right + dx : 1e7
+  bottom = Number.isFinite(bottom) ? bottom + dy : 1e7
+  const clip = layer.clip
+  if (clip && clip[0] === left && clip[1] === top && clip[2] === right && clip[3] === bottom) return false
+  if (clip) {
+    clip[0] = left
+    clip[1] = top
+    clip[2] = right
+    clip[3] = bottom
+  } else layer.clip = [left, top, right, bottom]
+  return true
 }
 
 /** What puts a new picture of a layer in, one function kept for each */

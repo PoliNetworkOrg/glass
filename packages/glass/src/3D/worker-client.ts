@@ -383,7 +383,7 @@ class WorkerRenderer implements Renderer {
     for (const layer of list) this.layerVersions.set(layer.id, layerKey(layer))
     this.post({
       type: "layers",
-      layers: list.map(({ id, version, width, height, center, fixed, matrix, opacity, visible, live }) => ({
+      layers: list.map(({ id, version, width, height, center, fixed, matrix, opacity, clip, visible, live }) => ({
         id,
         version,
         width,
@@ -392,6 +392,7 @@ class WorkerRenderer implements Renderer {
         fixed,
         matrix,
         opacity,
+        clip,
         visible,
         live,
       })),
@@ -418,6 +419,7 @@ class WorkerRenderer implements Renderer {
       ] as [number, number],
       fixed: layer.fixed,
       matrix: [...layer.matrix] as [number, number, number, number],
+      clip: layer.clip && ([...layer.clip] as [number, number, number, number]),
     }
     createImageBitmap(picture, crop.sx, crop.sy, crop.sw, crop.sh, {
       imageOrientation: "flipY",

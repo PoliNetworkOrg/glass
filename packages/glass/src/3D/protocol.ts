@@ -39,12 +39,13 @@ export type SentLayer = {
   fixed: boolean
   matrix: [number, number, number, number]
   opacity: number
+  clip: [number, number, number, number] | null
   visible: boolean
   live: boolean
 }
 
 /** Where a live layer (a canvas) was when its picture was taken, sent with it: see `live` of `LiveLayer` */
-export type LayerPlace = Pick<SentLayer, "width" | "height" | "center" | "fixed" | "matrix">
+export type LayerPlace = Pick<SentLayer, "width" | "height" | "center" | "fixed" | "matrix" | "clip">
 
 export type ToWorker =
   /** A glass, and the canvas it is shown on, handed over */
