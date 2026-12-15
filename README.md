@@ -24,6 +24,8 @@ import { Glass, GlassProvider, glassColors, glassPresets } from "@polinetwork/gl
 
 How it is drawn, and how to work on the engine, is in
 [docs/ARCHITECTURE.md](https://github.com/PoliNetworkOrg/glass/blob/main/docs/ARCHITECTURE.md).
+The [browser benchmark](https://github.com/PoliNetworkOrg/glass/tree/main/benchmarks/browser) compares renderer
+performance across two Git revisions.
 
 The glass takes its shape from the element: its `border-radius` (px or `%`) and its `corner-shape`
 (`squircle`, `superellipse(K)`) are read from the computed style. It follows the element as it resizes, in real time.
