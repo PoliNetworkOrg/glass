@@ -226,7 +226,10 @@ async function run() {
   let travel = 0
   let movingFrames = 0
   const commandsAtStart = scrollCommands
-  let hidden = 0
+  // a hidden page gets no frames, so a check in the loop would never see it: the event marks it
+  let hidden = false
+  const onVisibilityChange = () => { if (document.visibilityState !== "visible") hidden = true }
+  document.addEventListener("visibilitychange", onVisibilityChange)
   while (lastFrame - start < duration) {
     const now = await frame()
     gaps.push(now - lastFrame)
@@ -236,7 +239,6 @@ async function run() {
     if (position !== lastScroll) movingFrames++
     travel += Math.abs(position - lastScroll)
     lastScroll = position
-    if (document.visibilityState !== "visible") hidden++
     if (now - start >= nextWorkerSampleAt) {
       workerSamples.push(workerDrawRate())
       nextWorkerSampleAt += 500
@@ -245,10 +247,11 @@ async function run() {
   const drawAtEnd = drawTotals()
   if (interval !== null) clearInterval(interval)
   window.removeEventListener("touchmove", onTouchMove, { capture: true })
+  document.removeEventListener("visibilitychange", onVisibilityChange)
   prompt("Done")
 
   const endMode = canvases()
-  if (hidden) throw new Error(`The page was hidden for ${hidden} sampled frames`)
+  if (hidden || document.visibilityState !== "visible") throw new Error("The page was hidden during the sample")
   // a flick coasts and stops between fingers, where a scripted scroll keeps moving
   const minimum = external ? duration / 4 : duration
   if (scene !== "idle" && travel < minimum) throw new Error(`Only scrolled ${travel}px in ${duration}ms`)

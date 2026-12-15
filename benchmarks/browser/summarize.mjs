@@ -18,7 +18,10 @@ const metrics = [
   ["stops", (trial) => trial.stats.stops, -1],
   ["touchHz", (trial) => trial.stats.touchHz, 1],
   ["drawHz", (trial) => drawRate(trial, "batches"), 1],
-  ["fixedHz", (trial) => drawRate(trial, "fixed") / 2 || null, 1],
+  ["fixedHz", (trial) => {
+    const rate = drawRate(trial, "fixed")
+    return rate == null ? null : rate / 2
+  }, 1],
   ["canvasPerSec", (trial) => drawRate(trial, "canvases"), 0],
 ]
 /** The metrics a verdict is given for, those that say whether the glass got smoother or cheaper */
@@ -45,9 +48,12 @@ const floors = {
   fixedHz: { abs: 2 },
 }
 
+/** Draws a second, 0 when nothing drew (the totals only take a time when they change), null without the totals */
 function drawRate({ drawAtStart: start, drawAtEnd: end }, key) {
-  if (!start || !end || end.time <= start.time) return null
-  return (end[key] - start[key]) * 1000 / (end.time - start.time)
+  if (!start || !end) return null
+  const count = end[key] - start[key]
+  if (end.time <= start.time) return count === 0 ? 0 : null
+  return count * 1000 / (end.time - start.time)
 }
 
 function median(values) {
@@ -77,8 +83,9 @@ for (const [key, batch] of batches) {
     continue
   }
   const [hz] = rates
+  const [viewport] = viewports
   const { browser, scene } = batch[0]
-  compatible.push({ browser, scene, hz, modes: Object.fromEntries(batch.map((trial) => [trial.mode, trial])) })
+  compatible.push({ browser, scene, hz, viewport, modes: Object.fromEntries(batch.map((trial) => [trial.mode, trial])) })
 }
 
 // every mode against the base, and the head's default against its other settings
@@ -98,8 +105,9 @@ function verdict(metric, pairs, direction) {
 }
 
 const groups = []
-for (const [, batches] of Map.groupBy(compatible, ({ browser, scene, hz }) => `${browser}/${scene}/${hz}`)) {
-  const { browser, scene, hz } = batches[0]
+// rounds at another window size draw another workload, so they are kept apart
+for (const [, batches] of Map.groupBy(compatible, ({ browser, scene, hz, viewport }) => `${browser}/${scene}/${hz}/${viewport}`)) {
+  const { browser, scene, hz, viewport } = batches[0]
   const medians = {}
   const paired = {}
   for (const [metric, value, direction] of metrics) {
@@ -127,7 +135,7 @@ for (const [, batches] of Map.groupBy(compatible, ({ browser, scene, hz }) => `$
       }
     }
   }
-  groups.push({ browser, scene, hz, rounds: batches.length, medians, paired })
+  groups.push({ browser, scene, hz, viewport, rounds: batches.length, medians, paired })
 }
 
 const regressions = groups.flatMap(({ browser, scene, hz, paired }) => judged
@@ -137,8 +145,8 @@ await writeFile(output, JSON.stringify({ metadata, groups, excluded, regressions
 
 console.log(`base ${metadata.base}\nhead ${metadata.head}\n`)
 console.log(`Medians, in mode order ${modes.join(" / ")}`)
-console.table(groups.map(({ browser, scene, hz, rounds, medians }) => ({
-  browser, scene, hz, rounds,
+console.table(groups.map(({ browser, scene, hz, viewport, rounds, medians }) => ({
+  browser, scene, hz, viewport, rounds,
   ...Object.fromEntries(["fps", "p99Ms", "latePct", "cpuPct", "scrollHz", "scrollGapMs", "touchHz", "workerHz"]
     .filter((key) => modes.some((mode) => medians[key][mode] != null))
     .map((key) => [key, modes.map((mode) => medians[key][mode]?.toFixed(1) ?? "—").join(" / ")])),

@@ -389,7 +389,7 @@ async function onResult(current, request, response) {
       fps: gaps.length * 1000 / elapsedMs,
       p95Ms: quantile(gaps, 0.95),
       p99Ms: quantile(gaps, 0.99),
-      worstMs: Math.max(...gaps),
+      worstMs: gaps.reduce((worst, gap) => Math.max(worst, gap), -Infinity),
       latePct: 100 * gaps.filter((gap) => gap > refreshMs * 1.5).length / gaps.length,
       cpuPct: !cpu || cpu.vanished || !cpu.wallMs ? null : cpu.seconds * 100000 / cpu.wallMs,
       workerHz: median(data.workerSamples ?? []),
@@ -559,8 +559,13 @@ try {
       launched?.devtools?.close()
       const child = launched?.child
       if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => child.once("exit", resolve))
         child.kill("SIGTERM")
-        await Promise.race([new Promise((resolve) => child.once("exit", resolve)), sleep(2000)])
+        // one left running would share the machine with the next browser, so it is killed and waited for
+        if (!await Promise.race([exited.then(() => true), sleep(2000).then(() => false)])) {
+          child.kill("SIGKILL")
+          await exited
+        }
       }
       await log.close()
       await rm(profile, { recursive: true, force: true, maxRetries: 3 })
